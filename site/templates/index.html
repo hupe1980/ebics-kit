@@ -1,0 +1,109 @@
+{% extends "base.html" %}
+
+{% block head_title %}ebics-kit — EBICS 3.0 client for Rust: SEPA payments and bank statements{% endblock %}
+
+{% block structured_data %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareSourceCode",
+      "name": {{ config.extra.crate_name | json_encode | safe }},
+      "description": {{ config.description | json_encode | safe }},
+      "codeRepository": {{ config.extra.repository | json_encode | safe }},
+      "programmingLanguage": "Rust",
+      "runtimePlatform": "Rust 1.88",
+      "license": ["https://spdx.org/licenses/MIT.html", "https://spdx.org/licenses/Apache-2.0.html"],
+      "url": "{{ config.base_url }}/",
+      "keywords": "EBICS, EBICS 3.0, H005, SEPA, pain.001, camt.053, ISO 20022, banking, Rust, sans-I/O"
+    },
+    {
+      "@type": "FAQPage",
+      "mainEntity": [
+        {%- for q in section.extra.faq %}
+        { "@type": "Question", "name": {{ q.q | json_encode | safe }}, "acceptedAnswer": { "@type": "Answer", "text": {{ q.a | json_encode | safe }} } }{% if not loop.last %},{% endif %}
+        {%- endfor %}
+      ]
+    }
+  ]
+}
+</script>
+{% endblock %}
+
+{% block content %}
+<div class="wrap">
+  <section class="hero">
+    <p class="eyebrow">EBICS 3.0 · H005 · Rust <span class="pill pill-warn">experimental</span></p>
+    <h1>EBICS for Rust</h1>
+    <p class="lede">Onboard with your bank, send SEPA payment files and fetch account statements over EBICS 3.0.
+      Every bank response is verified before anything in it is read, a lost connection never sends a payment twice,
+      and every error says what to do next.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="{{ get_url(path='@/docs/getting-started.md') }}">Get started</a>
+      <a class="btn" href="{{ get_url(path='@/docs/ebics.md') }}">How EBICS works</a>
+      <a class="btn" href="{{ config.extra.repository }}">GitHub</a>
+    </div>
+    <div class="install">
+      <code><span class="muted">$</span> cargo add ebics-kit</code>
+      <code><span class="muted">$</span> cargo install ebics-cli</code>
+    </div>
+  </section>
+
+  <section aria-labelledby="why">
+    <h2 id="why">Built for money that must not get lost</h2>
+    <div class="grid grid-3">
+      <div class="card"><h3>Verify, then read</h3><p>A response is used only after the bank's X002 signature over the exact signed elements checked out. Fields come from signed elements only.</p></div>
+      <div class="card"><h3>Three outcomes, kept apart</h3><p>Sent, refused, or unknown. An upload whose answer got lost is never resent blindly; a key change asks the bank before it tries again.</p></div>
+      <div class="card"><h3>Nothing acknowledged by itself</h3><p>Statements stay at the bank until you stored them and said so. Crash in between, and the same data comes again.</p></div>
+      <div class="card"><h3>Sans-I/O core</h3><p>Requests in, responses out: no sockets, no clock, no global state. Drive it from any async runtime or the blocking client.</p></div>
+      <div class="card"><h3>One crypto stack</h3><p>aws-lc-rs for A006, X002, E002 and TLS. No OpenSSL, no <code>unsafe</code>, every parser of bank bytes fuzzed.</p></div>
+      <div class="card"><h3>Keys that stay secret</h3><p>One keyring file, AES-256-GCM with a 600 000-round PBKDF2. Keys are wiped from memory and never shown in logs or errors.</p></div>
+    </div>
+  </section>
+
+  <section class="split" aria-label="Examples">
+    <div>
+      <h2 id="download">Download statements</h2>
+      <p>Verified, decrypted and inflated; acknowledged only when you say so.</p>
+{{ load_data(path="includes/snippet-download.md", format="plain") | markdown | safe }}
+    </div>
+    <div>
+      <h2 id="upload">Upload a payment file</h2>
+      <p>Signed with A006, encrypted with E002, and three outcomes kept apart.</p>
+{{ load_data(path="includes/snippet-upload.md", format="plain") | markdown | safe }}
+    </div>
+  </section>
+
+  <section aria-labelledby="shell">
+    <h2 id="shell">No Rust? Use the shell</h2>
+    <p>The <code>ebics</code> command does the same from a terminal or a cron job, with <code>--json</code> and stable exit codes.</p>
+{{ load_data(path="includes/snippet-cli.md", format="plain") | markdown | safe }}
+  </section>
+
+  <section aria-labelledby="docs">
+    <h2 id="docs">Documentation</h2>
+    <div class="grid grid-3">
+      <a class="card card-link" href="{{ get_url(path='@/docs/ebics.md') }}"><h3>How EBICS works</h3><p>Partner, user and host IDs, the three keys, the letter, BTFs and transactions in ten minutes.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/onboarding.md') }}"><h3>Onboarding</h3><p>Keys, INI and HIA, the letter, the bank's keys and the hash check. Resumable at every step.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/key-management.md') }}"><h3>Key changes</h3><p>New keys without a new letter, suspension when keys are compromised, safe when the answer is lost.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/transfers.md') }}"><h3>Uploads and downloads</h3><p>BTF presets, receipts, date ranges, the customer protocol and what the bank permits.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/cli.md') }}"><h3>The ebics command</h3><p>Onboarding, statements and payment files from the shell and cron.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/errors.md') }}"><h3>Errors</h3><p>One line with the return code, the phase, the order ID and the next step.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/sans-io.md') }}"><h3>Sans-I/O and async</h3><p>Drive every exchange from your own HTTP client.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/testing.md') }}"><h3>Testing</h3><p>An in-process EBICS bank for your own tests, with fault injection.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/security.md') }}"><h3>Security</h3><p>What is verified, how keys are kept, and what the crate relies on you for.</p></a>
+    </div>
+  </section>
+
+  <section class="faq" aria-labelledby="faq">
+    <h2 id="faq">Questions</h2>
+    {% for q in section.extra.faq %}
+    <details>
+      <summary>{{ q.q }}</summary>
+      <p>{{ q.a }}</p>
+    </details>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

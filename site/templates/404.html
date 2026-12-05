@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+
+{% block head_title %}Not found · {{ config.title }}{% endblock %}
+{% block head_robots %}<meta name="robots" content="noindex">{% endblock %}
+
+{% block content %}
+<div class="wrap notfound">
+  <h1>Not found</h1>
+  <p class="lede">This page does not exist, or it moved.</p>
+  <div class="cta">
+    <a class="btn btn-primary" href="{{ get_url(path='@/docs/_index.md') }}">Documentation</a>
+    <a class="btn" href="{{ get_url(path='@/_index.md') }}">Home</a>
+  </div>
+</div>
+{% endblock %}

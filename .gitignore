@@ -20,3 +20,4 @@
 
 # Bug reports and feature requests for upstream tools, collected while working: local only.
 /FEEDBACK_*.md
+/site/public/

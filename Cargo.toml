@@ -1,20 +1,74 @@
 [package]
 name = "ebics-kit"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
-description = "EBICS 3.0 (H005) for Rust: the customer side of the bank channel, sans-I/O; starting with order IDs"
+rust-version = "1.88"
+description = "EBICS 3.0 (H005) client for Rust: onboard with a bank, upload payment files, download statements. Sans-I/O core, blocking client."
 documentation = "https://docs.rs/ebics-kit"
+homepage = "https://hupe1980.github.io/ebics-kit/"
 repository = "https://github.com/hupe1980/ebics-kit"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
 keywords = ["ebics", "banking", "sepa", "iso20022", "payments"]
-categories = ["finance", "encoding", "network-programming", "no-std"]
+categories = ["finance", "network-programming", "cryptography"]
 include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
 
-# No dependencies, on purpose.
-[dependencies]
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
-[lints.rust]
+[features]
+default = ["ureq"]
+# The bundled HTTPS transport (rustls with aws-lc-rs, platform certificate verifier).
+ureq = ["dep:ureq", "dep:rustls"]
+# Persist transaction and onboarding state between steps.
+serde = ["dep:serde"]
+# `From` conversions for dates and timestamps.
+jiff = ["dep:jiff"]
+time = ["dep:time"]
+# `ebics_kit::testbank`: an in-process EBICS bank for tests and examples.
+testbank = []
+
+[dependencies]
+aws-lc-rs = "1.19"
+base64 = "0.23"
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+quick-xml = "0.42"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+zeroize = "1.9"
+
+serde = { version = "1", optional = true, features = ["derive"] }
+jiff = { version = "1.1", optional = true, default-features = false }
+time = { version = "0.3", optional = true, default-features = false }
+ureq = { version = "3.5", optional = true, default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23.48", optional = true, default-features = false, features = ["aws_lc_rs", "std"] }
+
+[dev-dependencies]
+proptest = "1"
+serde_json = "1"
+# The in-process test bank for the integration tests and examples.
+ebics-kit = { path = ".", features = ["testbank"] }
+
+[lints]
+workspace = true
+
+[workspace]
+members = [".", "cli"]
+exclude = ["fuzz"]
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+panic = "warn"
+
+[[example]]
+name = "quickstart"
+required-features = ["testbank"]
+
+[[example]]
+name = "onboarding"
+required-features = ["testbank"]

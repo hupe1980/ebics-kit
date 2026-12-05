@@ -35,25 +35,43 @@ jobs:
       - name: Check the tag and registry
         id: package
         run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 |
-            jq -er '.packages[] | select(.name == "ebics-kit") | .version')
-          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "::error::Tag must match the package version v$version"
+          meta=$(cargo metadata --locked --no-deps --format-version 1)
+          version=$(jq -er '.packages[] | select(.name == "ebics-kit") | .version' <<<"$meta")
+          cli=$(jq -er '.packages[] | select(.name == "ebics-cli") | .version' <<<"$meta")
+          if [[ "$GITHUB_REF_NAME" != "v$version" || "$cli" != "$version" ]]; then
+            echo "::error::Tag, ebics-kit and ebics-cli must share one version (v$version, $cli)"
             exit 1
           fi
-          published=$(curl -fsSL --retry 3 https://index.crates.io/eb/ic/ebics-kit |
+          # "true" when published, "false" when not, "new" when the crate does not exist.
+          state() {
+            local index
+            index=$(curl -fsSL --retry 3 "https://index.crates.io/eb/ic/$1") || { echo new; return; }
             jq -sr --arg v "$version" '
               if any(.[]; .vers == $v and .yanked) then error("version is yanked")
-              else any(.[]; .vers == $v) end')
-          echo "published=$published" >> "$GITHUB_OUTPUT"
+              else any(.[]; .vers == $v) end' <<<"$index"
+          }
+          echo "kit=$(state ebics-kit)" >> "$GITHUB_OUTPUT"
+          echo "cli=$(state ebics-cli)" >> "$GITHUB_OUTPUT"
 
       - name: Exchange GitHub identity for a crates.io token
-        if: steps.package.outputs.published == 'false'
+        if: steps.package.outputs.kit == 'false' || steps.package.outputs.cli == 'false'
         id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish to crates.io
-        if: steps.package.outputs.published == 'false'
+      - name: Publish ebics-kit
+        if: steps.package.outputs.kit == 'false'
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked
+        run: cargo publish --locked -p ebics-kit
+
+      # The command depends on the library at the same version, so it goes second.
+      - name: Publish ebics-cli
+        if: steps.package.outputs.cli == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked -p ebics-cli
+
+      # Trusted publishing cannot create a crate; its first version is published by hand.
+      - name: Note a crate that does not exist yet
+        if: steps.package.outputs.cli == 'new'
+        run: echo "::warning::ebics-cli is not on crates.io yet; publish it once by hand, then add trusted publishing"

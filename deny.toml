@@ -1,0 +1,39 @@
+# `cargo deny check`: licences, advisories, bans and sources.
+#
+# One crypto stack: aws-lc-rs for EBICS and for TLS. `ring` and
+# `openssl` must never enter the graph; `cargo tree -i ring` stays empty.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { name = "ring", reason = "one crypto stack: aws-lc-rs" },
+    { name = "openssl", reason = "one crypto stack: aws-lc-rs" },
+    { name = "openssl-sys", reason = "one crypto stack: aws-lc-rs" },
+    { name = "chrono", reason = "own Date and Timestamp; jiff and time are optional conversions" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,11 +1,55 @@
-#![no_std]
-#![doc = include_str!("../README.md")]
+// The README's quick start needs `Client::new`, which the `ureq` feature brings.
+#![cfg_attr(feature = "ureq", doc = include_str!("../README.md"))]
+#![cfg_attr(not(feature = "ureq"), doc = "EBICS 3.0 (H005) for Rust. See the README.")]
+#![cfg_attr(docsrs, feature(doc_cfg))]
+
+mod auth;
+pub mod btf;
+mod client;
+pub mod core;
+mod crypto;
+mod date;
+mod error;
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing;
+mod ids;
+mod keyring;
+mod keys;
+mod letter;
+mod limits;
+mod message;
+#[cfg(test)]
+mod oracle;
+mod pipeline;
+mod return_code;
+mod session;
+#[cfg(feature = "testbank")]
+pub mod testbank;
+#[cfg(feature = "ureq")]
+pub mod transport;
+mod xml;
+
+pub use btf::Btf;
+pub use client::{BankParams, Client, Downloaded, Response, Transport, TransportError, hev};
+pub use crypto::{Rng, SystemRng};
+pub use date::{Date, DateRange, Timestamp};
+pub use error::{Error, ErrorKind, InvalidInput, KeyringError, Phase, Verification};
+pub use ids::{HostId, Nonce, OrderId, PartnerId, TransactionId, UserId};
+pub use keyring::{KeyChange, Keyring, MIN_PASSPHRASE, State};
+pub use keys::{BankKeys, CertHash, Certificate, ExpectedHashes, Keys, KeysPkcs8, UnverifiedBankKeys};
+pub use letter::{Lang, Letter};
+pub use limits::Limits;
+pub use return_code::{Kind as ReturnCodeKind, ReturnCode};
+pub use session::{Account, Permission, Rights, Session, Subscriber};
 
 /// Whether `id` is an EBICS order ID (`OrderIDType` in `ebics_types_H005.xsd`).
 ///
 /// Exactly four characters: an uppercase letter, then three uppercase letters or
-/// digits. The bank assigns the order ID when it accepts an upload; a customer
-/// system uses it to find the order again in the customer protocol (HAC).
+/// digits, after the whitespace normalisation of `xs:token`. The bank server
+/// assigns it and returns it in every upload response, also when it refuses the
+/// order; a customer system uses it to find the order again in the customer
+/// protocol (HAC).
 ///
 /// ```
 /// use ebics_kit::is_order_id;
