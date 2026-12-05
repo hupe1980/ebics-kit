@@ -1,0 +1,20 @@
+[package]
+name = "ebics-kit"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.85"
+description = "EBICS 3.0 (H005) for Rust: the customer side of the bank channel, sans-I/O; starting with order IDs"
+documentation = "https://docs.rs/ebics-kit"
+repository = "https://github.com/hupe1980/ebics-kit"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+keywords = ["ebics", "banking", "sepa", "iso20022", "payments"]
+categories = ["finance", "encoding", "network-programming", "no-std"]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSE-MIT", "/LICENSE-APACHE"]
+
+# No dependencies, on purpose.
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
