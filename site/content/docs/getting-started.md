@@ -18,6 +18,7 @@ ebics-kit = "0.1"
 ```
 
 The default feature `ureq` brings the blocking HTTPS client. Rust 1.88 or newer.
+No Rust? [The `ebics` command](@/docs/cli.md) does the same from the shell.
 
 ## Check the bank
 

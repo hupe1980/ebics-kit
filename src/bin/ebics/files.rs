@@ -86,7 +86,7 @@ mod tests {
 
     #[test]
     fn never_replaces_and_leaves_no_part_file() {
-        let dir = std::env::temp_dir().join(format!("ebics-cli-files-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ebics-cmd-files-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("x.zip"), b"old").unwrap();
         let a = write_new(&dir, "x", "zip", b"one").unwrap();

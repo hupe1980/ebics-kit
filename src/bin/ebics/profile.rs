@@ -138,7 +138,7 @@ mod tests {
     #[test]
     fn passphrase_file_open_to_others_is_refused() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("ebics-cli-pass-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ebics-cmd-pass-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("pass");
         std::fs::write(&file, "a long passphrase\n").unwrap();
