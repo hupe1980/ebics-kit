@@ -71,7 +71,7 @@ jobs:
           fi
       - name: library alone (no command-line dependencies)
         run: |
-          if cargo tree --locked -p ebics-kit --all-features -e normal | grep -Eq '(clap|rpassword) v'; then
+          if cargo tree --locked --features serde,jiff,time,testbank -e normal | grep -Eq '(clap|rpassword) v'; then
             echo "::error::a command-line dependency reached the library"; exit 1
           fi
 

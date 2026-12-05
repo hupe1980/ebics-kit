@@ -18,9 +18,10 @@ The in-process bank behind the tests and examples is `ebics_kit::testbank` (feat
 `testbank`). A new protocol path gets its server side there first, then a test in
 `tests/flows.rs` or `tests/security.rs`.
 
-The `ebics` command is the workspace member `cli/` (crate `ebics-cli`): a thin driver over
-`Keyring` and `Client`, tested in-process in `cli/tests/cli.rs`. Protocol logic belongs in
-the library, never in the command. `just library-alone` keeps clap out of the library.
+The `ebics` command is `src/bin/ebics/` behind the feature `cli`: a thin driver over
+`Keyring` and `Client`, tested in-process in `src/bin/ebics/tests.rs`. Protocol logic
+belongs in the library, never in the command. `just library-alone` keeps clap out of
+every other feature.
 
 ## Rules
 

@@ -51,18 +51,18 @@ one-crypto-stack:
     fi
     echo "one crypto stack: aws-lc-rs"
 
-# The library alone builds none of the command line's dependencies (clap, rpassword).
+# Every feature but `cli` builds none of the command line's dependencies (clap, rpassword).
 library-alone:
     #!/usr/bin/env bash
     set -euo pipefail
-    if cargo tree -p ebics-kit --all-features -e normal | grep -Eq '(clap|rpassword) v'; then
+    if cargo tree --features serde,jiff,time,testbank -e normal | grep -Eq '(clap|rpassword) v'; then
         echo "a command-line dependency reached the library"; exit 1
     fi
     echo "library alone: no command-line dependencies"
 
 # The ebics command from this checkout.
 install:
-    cargo install --path cli --locked
+    cargo install --path . --features cli --locked
 
 # 100 MB through the test bank, in release mode (minutes).
 large:

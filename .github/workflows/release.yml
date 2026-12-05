@@ -1,77 +1,307 @@
+# A version tag (`v0.1.1`) publishes: the `ebics` tool for Linux, macOS and Windows with
+# checksums, an SBOM and build provenance as a GitHub release, the Homebrew formula in
+# hupe1980/homebrew-tap, and the crate on crates.io. A manual run builds, packages and
+# smoke-tests everything and publishes nothing: that is the dry run.
 name: Release
 
 on:
   push:
-    tags: ['v*']
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
+  # Never cancel: a half-finished publish is worse than a queued one.
   cancel-in-progress: false
 
-defaults:
-  run:
-    shell: bash
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
-
-  publish:
-    name: Publish crate
-    needs: ci
-    runs-on: ubuntu-latest
-    environment: crates-io
     permissions:
       contents: read
-      id-token: write
+
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-
-      - name: Check the tag and registry
-        id: package
+      - name: The tag matches Cargo.toml, and the changelog has the version
+        id: version
         run: |
-          meta=$(cargo metadata --locked --no-deps --format-version 1)
-          version=$(jq -er '.packages[] | select(.name == "ebics-kit") | .version' <<<"$meta")
-          cli=$(jq -er '.packages[] | select(.name == "ebics-cli") | .version' <<<"$meta")
-          if [[ "$GITHUB_REF_NAME" != "v$version" || "$cli" != "$version" ]]; then
-            echo "::error::Tag, ebics-kit and ebics-cli must share one version (v$version, $cli)"
-            exit 1
+          set -euo pipefail
+          manifest="$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+          echo "version=$manifest" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if [ "${GITHUB_REF_NAME#v}" != "$manifest" ]; then
+              echo "::error::tag $GITHUB_REF_NAME does not match version $manifest in Cargo.toml"; exit 1
+            fi
+            if ! grep -q "^## $manifest (" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md has no section $manifest"; exit 1
+            fi
           fi
-          # "true" when published, "false" when not, "new" when the crate does not exist.
-          state() {
-            local index
-            index=$(curl -fsSL --retry 3 "https://index.crates.io/eb/ic/$1") || { echo new; return; }
-            jq -sr --arg v "$version" '
-              if any(.[]; .vers == $v and .yanked) then error("version is yanked")
-              else any(.[]; .vers == $v) end' <<<"$index"
-          }
-          echo "kit=$(state ebics-kit)" >> "$GITHUB_OUTPUT"
-          echo "cli=$(state ebics-cli)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - name: The crate packages and builds from its own tarball
+        run: cargo package --locked --features cli
 
-      - name: Exchange GitHub identity for a crates.io token
-        if: steps.package.outputs.kit == 'false' || steps.package.outputs.cli == 'false'
+  # The `ebics` tool, built and smoke-tested natively on each platform.
+  binaries:
+    name: ebics (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl: static binaries that run on any Linux (and under Homebrew on Linux).
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { runner: macos-latest, target: aarch64-apple-darwin }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.target }}
+      # aws-lc-sys compiles C: musl needs its compiler wrapper.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # Embed the dependency tree in the executable (`cargo audit bin` can read it).
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-auditable
+      - run: cargo auditable build --release --locked --features cli --bin ebics --target ${{ matrix.target }}
+      - name: Smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=target/${{ matrix.target }}/release/ebics
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            # `file` says "statically linked" or, for a static PIE, "static-pie linked".
+            file "$exe" | grep -qE "statically linked|static-pie linked" || { file "$exe"; echo "::error::not static"; exit 1; }
+          fi
+          "$exe" --version | tr -d '\r' | grep -qx "ebics ${{ needs.verify.outputs.version }}"
+          "$exe" btfs --presets | grep -q "EOP/DE/-/ZIP/camt.053"
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="ebics-${{ needs.verify.outputs.version }}-${{ matrix.target }}"
+          mkdir -p "dist/$name"
+          exe=target/${{ matrix.target }}/release/ebics
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          cp "$exe" "dist/$name/"
+          cp README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
+          else
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ebics-${{ matrix.target }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  sbom:
+    name: SBOM
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-cyclonedx
+      # The inventory of what the `ebics` binary contains (the `cli` feature).
+      - name: CycloneDX
+        run: |
+          set -euo pipefail
+          cargo cyclonedx --format json --features cli
+          bom=$(find . -maxdepth 1 -name '*.cdx.json' | head -1)
+          test -n "$bom"
+          mkdir -p sbom
+          cp "$bom" "sbom/ebics-kit-${{ needs.verify.outputs.version }}.cdx.json"
+          jq -e '.metadata.component.name == "ebics-kit"' sbom/*.cdx.json > /dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: sbom/*.json
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [ci, verify, binaries, sbom]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Build provenance: a signed statement in a public transparency log that these
+      # archives came out of this workflow at this commit (`gh attestation verify`).
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          # Plain file names, so `sha256sum -c SHA256SUMS` works next to the downloads.
+          sha256sum -- *.tar.gz *.zip *.json > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: checksums
+          path: artifacts/SHA256SUMS
+          if-no-files-found: error
+      - name: Release notes from the changelog
+        run: |
+          set -euo pipefail
+          v="${{ needs.verify.outputs.version }}"
+          awk -v v="$v" 'index($0, "## " v " (") == 1 {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          name: ebics-kit ${{ needs.verify.outputs.version }}
+          body_path: notes.md
+          prerelease: ${{ contains(needs.verify.outputs.version, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.zip
+            artifacts/*.json
+            artifacts/SHA256SUMS
+
+  # Homebrew: Formula/ebics.rb in hupe1980/homebrew-tap (`brew install hupe1980/tap/ebics`).
+  # Needs the environment `homebrew` with HOMEBREW_APP_ID and HOMEBREW_APP_PRIVATE_KEY: a
+  # GitHub App installed on the tap only, with contents: write. This job alone holds that
+  # token; prereleases are not published to the tap.
+  tap:
+    name: Homebrew tap
+    needs: [verify, release]
+    if: github.event_name == 'push' && !contains(needs.verify.outputs.version, '-')
+    runs-on: ubuntu-latest
+    environment: homebrew
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: checksums
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: app-token
+        with:
+          app-id: ${{ secrets.HOMEBREW_APP_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: hupe1980
+          repositories: homebrew-tap
+          permission-contents: write
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: hupe1980/homebrew-tap
+          token: ${{ steps.app-token.outputs.token }}
+          path: tap
+          persist-credentials: true
+      - name: Update the formula
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p tap/Formula
+          packaging/homebrew/formula.sh "$VERSION" SHA256SUMS > tap/Formula/ebics.rb
+          cd tap
+          if [ -n "$(git status --porcelain)" ]; then
+            git config user.name "ebics-kit release"
+            git config user.email "ebics-kit-release@users.noreply.github.com"
+            git add Formula/ebics.rb
+            git commit -m "ebics $VERSION"
+            git push
+          fi
+
+  # The published formula installs and passes its own test, on macOS and on Linux.
+  brew:
+    name: Homebrew install (${{ matrix.runner }})
+    needs: [verify, tap]
+    runs-on: ${{ matrix.runner }}
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-latest]
+    steps:
+      - name: Install and test
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! command -v brew > /dev/null; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew install hupe1980/tap/ebics
+          brew test ebics
+          [ "$(ebics --version)" = "ebics $VERSION" ]
+
+  crates-io:
+    name: Publish to crates.io
+    needs: [release]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # crates.io trusted publishing is scoped to this environment.
+    environment: crates-io
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-
-      - name: Publish ebics-kit
-        if: steps.package.outputs.kit == 'false'
+      # A re-run after a successful publish finds the version already there and succeeds.
+      - name: Publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked -p ebics-kit
-
-      # The command depends on the library at the same version, so it goes second.
-      - name: Publish ebics-cli
-        if: steps.package.outputs.cli == 'false'
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --locked -p ebics-cli
-
-      # Trusted publishing cannot create a crate; its first version is published by hand.
-      - name: Note a crate that does not exist yet
-        if: steps.package.outputs.cli == 'new'
-        run: echo "::warning::ebics-cli is not on crates.io yet; publish it once by hand, then add trusted publishing"
+        run: |
+          set -uo pipefail
+          out=$(cargo publish --locked 2>&1) && rc=0 || rc=$?
+          echo "$out"
+          if [ "$rc" -ne 0 ] && ! echo "$out" | grep -qE "already (uploaded|exists)"; then
+            exit "$rc"
+          fi

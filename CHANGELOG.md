@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (2026-12-05)
+
+- **The `ebics` command**, behind the feature `cli`: onboarding, downloads, uploads, the
+  customer protocol, key changes and suspension from the shell; `--json`; exit codes 0–4.
+  `brew install hupe1980/tap/ebics`, `cargo install ebics-kit --features cli`, or a
+  binary from the GitHub release (Linux, macOS, Windows; checksums, SBOM, provenance).
+
 ## 0.1.0 (2026-12-05)
 
 The first client. Breaking: everything except `is_order_id` is new, and `std` is now
@@ -24,8 +31,6 @@ required.
   such as `C53`), `Btf: FromStr`.
 - **Dates**: `Date`, `DateRange`, `Timestamp`, with optional `jiff` and `time` conversions.
 - **Test bank** (feature `testbank`): an in-process EBICS bank with fault injection.
-- **The `ebics` command** (crate `ebics-cli`): onboarding, downloads, uploads, the
-  customer protocol, key changes and suspension; `--json`; exit codes 0–4.
 - MSRV 1.88.
 
 ## 0.0.1 (2026-12-05)

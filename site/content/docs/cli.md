@@ -4,11 +4,14 @@ description = "Onboarding, statements and payment files from the shell and cron,
 weight = 35
 +++
 
-`ebics` is a separate crate on top of ebics-kit, so the library never builds clap.
-
 ```console
-$ cargo install ebics-cli
+$ brew install hupe1980/tap/ebics            # macOS (Apple Silicon) and Linux
+$ cargo install ebics-kit --features cli     # anywhere with Rust
 ```
+
+Binaries for Linux, macOS and Windows, with checksums and build provenance, are on the
+[releases page](https://github.com/hupe1980/ebics-kit/releases). The library never builds
+the command's dependencies unless you ask for the feature `cli`.
 
 ## From nothing to a statement
 

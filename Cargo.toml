@@ -1,6 +1,6 @@
 [package]
 name = "ebics-kit"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 description = "EBICS 3.0 (H005) client for Rust: onboard with a bank, upload payment files, download statements. Sans-I/O core, blocking client."
@@ -28,6 +28,8 @@ jiff = ["dep:jiff"]
 time = ["dep:time"]
 # `ebics_kit::testbank`: an in-process EBICS bank for tests and examples.
 testbank = []
+# The `ebics` command-line tool: `cargo install ebics-kit --features cli`.
+cli = ["ureq", "dep:clap", "dep:rpassword", "dep:serde_json"]
 
 [dependencies]
 aws-lc-rs = "1.19"
@@ -42,6 +44,9 @@ jiff = { version = "1.1", optional = true, default-features = false }
 time = { version = "0.3", optional = true, default-features = false }
 ureq = { version = "3.5", optional = true, default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 rustls = { version = "0.23.48", optional = true, default-features = false, features = ["aws_lc_rs", "std"] }
+clap = { version = "4.6", optional = true, features = ["derive", "wrap_help"] }
+rpassword = { version = "7.5", optional = true }
+serde_json = { version = "1", optional = true }
 
 [dev-dependencies]
 proptest = "1"
@@ -53,7 +58,6 @@ ebics-kit = { path = ".", features = ["testbank"] }
 workspace = true
 
 [workspace]
-members = [".", "cli"]
 exclude = ["fuzz"]
 
 [workspace.lints.rust]
@@ -64,6 +68,11 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 [workspace.lints.clippy]
 unwrap_used = "warn"
 panic = "warn"
+
+[[bin]]
+name = "ebics"
+path = "src/bin/ebics/main.rs"
+required-features = ["cli"]
 
 [[example]]
 name = "quickstart"

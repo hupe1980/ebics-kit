@@ -1,20 +1,22 @@
 //! The `ebics` command: onboard with a bank, download statements and upload payment files
 //! over EBICS 3.0, from the shell or a cron job.
 //!
-//! This library is the command itself, so that tests drive it in-process: [`run`] takes the
-//! arguments and a [`Ctx`] with everything from outside (network, environment, terminal,
-//! clock, output) and returns the exit code. The binary is a [`Ctx`] built from the process.
+//! [`run`] takes the arguments and a [`Ctx`] with everything from outside (network,
+//! environment, terminal, clock, output) and returns the exit code, so the tests drive the
+//! command in-process against the test bank. `main` builds the [`Ctx`] from the process.
 //! See `ebics --help` and the [documentation](https://hupe1980.github.io/ebics-kit/docs/cli/).
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
-use ebics_kit::{ErrorKind, Timestamp, Transport};
+use ebics_kit::{ErrorKind, Limits, Timestamp, Transport, transport::Ureq};
 
 mod args;
 mod commands;
 mod files;
 mod profile;
+#[cfg(test)]
+mod tests;
 
 /// The exit codes, stable and listed in `ebics --help`.
 pub mod exit {
@@ -222,4 +224,34 @@ fn report(failure: &Failure, json: bool, ctx: &mut Ctx) {
         }
     };
     let _ = ctx.err.flush();
+}
+
+fn main() {
+    let mut ctx = Ctx {
+        connect: Box::new(|| {
+            Ok(Box::new(Ureq::new(Limits::default().max_response_bytes)?) as Box<dyn Transport>)
+        }),
+        env: Box::new(|k| std::env::var(k).ok()),
+        prompt: Box::new(prompt),
+        now: Box::new(Timestamp::now),
+        out: Box::new(std::io::stdout()),
+        err: Box::new(std::io::stderr()),
+    };
+    std::process::exit(run(std::env::args_os(), &mut ctx));
+}
+
+/// Asks on the terminal; `None` when standard input is not one (cron, pipes).
+fn prompt(question: &str, hidden: bool) -> Option<String> {
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    if hidden {
+        return rpassword::prompt_password(question).ok();
+    }
+    let mut err = std::io::stderr();
+    let _ = write!(err, "{question}");
+    let _ = err.flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).ok()?;
+    Some(line.trim_end_matches(['\r', '\n']).to_owned())
 }

@@ -44,6 +44,7 @@ letter, then the bank's keys checked against the hashes the bank published.
 No Rust at hand? The [`ebics` command](https://hupe1980.github.io/ebics-kit/docs/cli/) does the same from the shell:
 
 ```console
+$ brew install hupe1980/tap/ebics      # or: cargo install ebics-kit --features cli
 $ ebics setup --url https://ebics.bank.example/ebicsweb --host BANKHOST --partner P1 --user U1
 $ ebics accept
 $ ebics download camt.053 --dir statements
@@ -88,6 +89,7 @@ $ ebics change-keys             # a year later: new keys, no letter
 | `jiff` | no | conversions between `Date`/`Timestamp` and jiff |
 | `time` | no | conversions between `Date`/`Timestamp` and time |
 | `testbank` | no | `ebics_kit::testbank`, the in-process bank |
+| `cli` | no | the `ebics` command (clap, rpassword); the library never builds them otherwise |
 
 Rust 1.88 or newer.
 

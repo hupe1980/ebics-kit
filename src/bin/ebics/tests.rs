@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use ebics_cli::{Ctx, exit, run};
+use crate::{Ctx, exit, run};
 use ebics_kit::testbank::{self, Fault, TestBank};
 use ebics_kit::{Keyring, ReturnCode, Timestamp, Transport, btf};
 
