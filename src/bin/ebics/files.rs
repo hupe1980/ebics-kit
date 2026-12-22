@@ -17,6 +17,32 @@ pub(crate) fn base_name(now: Timestamp, name: &str) -> String {
     format!("{date}T{:02}{:02}{:02}Z-{name}", day / 3600, day % 3600 / 60, day % 60)
 }
 
+/// The ending for a file from an archive: the one of its name there if it is short and
+/// plain, otherwise `xml`. Nothing else of that name is used.
+pub(crate) fn extension(name: Option<&str>) -> String {
+    let ext = name.and_then(|n| n.rsplit_once('.')).map(|(_, e)| e.to_ascii_lowercase());
+    ext.filter(|e| (1..=4).contains(&e.len()) && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or_else(|| "xml".to_owned())
+}
+
+/// Writes all of `items` (ending, data) as [`write_new`] does, or none: if one fails, those
+/// already written are removed.
+pub(crate) fn write_all(dir: &Path, base: &str, items: &[(String, &[u8])]) -> io::Result<Vec<PathBuf>> {
+    let mut paths = Vec::with_capacity(items.len());
+    for (ext, data) in items {
+        match write_new(dir, base, ext, data) {
+            Ok(path) => paths.push(path),
+            Err(e) => {
+                for path in &paths {
+                    let _ = fs::remove_file(path);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(paths)
+}
+
 /// Writes `data` to `<dir>/<base>.<ext>`, or `<base>-2.<ext>` and so on if that exists.
 ///
 /// The data goes to a hidden `.part` file first, is synced, and is then linked under the
@@ -82,6 +108,35 @@ mod tests {
     fn names_from_time_and_message() {
         let t = Timestamp::from_unix_millis(1_764_930_905_123); // 2025-12-05T10:35:05.123Z
         assert_eq!(base_name(t, "camt.053"), "20251205T103505Z-camt.053");
+    }
+
+    /// 004-settle-and-unpack/SR-008
+    #[test]
+    fn a_name_from_an_archive_only_gives_a_plain_ending() {
+        for (name, ext) in [
+            ("a.XML", "xml"),
+            ("a.b.txt", "txt"),
+            ("../../etc/passwd", "xml"),
+            ("a.x/y", "xml"),
+            ("a.\u{202e}", "xml"),
+            ("a.", "xml"),
+            ("a.jsonl", "xml"),
+        ] {
+            assert_eq!(extension(Some(name)), ext, "{name}");
+        }
+        assert_eq!(extension(None), "xml");
+    }
+
+    /// 004-settle-and-unpack/SR-010: the second item cannot be written.
+    #[test]
+    fn all_files_or_none() {
+        let dir = std::env::temp_dir().join(format!("ebics-cmd-all-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let items = [("xml".to_owned(), &b"one"[..]), ("missing/xml".to_owned(), b"two")];
+        assert!(write_all(&dir, "x", &items).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(write_all(&dir, "x", &items[..1]).unwrap().len(), 1);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

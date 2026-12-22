@@ -2,6 +2,9 @@
 title = "Sans-I/O and async"
 description = "Drive every EBICS exchange from your own HTTP client, sync or async, with ebics_kit::core."
 weight = 50
+
+[extra]
+seo_title = "Async EBICS in Rust with a sans-I/O core"
 +++
 
 `Client` is a thin driver. Everything it does goes through `ebics_kit::core`, which
@@ -29,7 +32,7 @@ The modules:
 
 | Module | Exchanges |
 |---|---|
-| `core::download` | BTD, HAC, HTD, HKD, HAA, HPD; `Receipt` for the acknowledgement |
+| `core::download` | BTD, HAC (read it with `hac::Protocol::parse`), HTD, HKD, HAA, HPD; `Receipt` for the acknowledgement |
 | `core::upload` | BTU, with `outcome_unknown()` on the state |
 | `core::onboarding` | INI, HIA, HPB |
 | `core::hev` | HEV |

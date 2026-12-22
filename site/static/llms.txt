@@ -1,0 +1,26 @@
+# ebics-kit
+
+> EBICS 3.0 (H005) client for Rust, and the `ebics` command: onboard with a bank, upload SEPA payment files (pain.001, pain.008), download account statements (camt.052, camt.053, camt.054), and look up what the bank did with an order (HAC). MIT OR Apache-2.0.
+
+Install: `cargo add ebics-kit`, or for the command `brew install hupe1980/tap/ebics` or `cargo install ebics-kit --features cli`.
+
+An upload error with `outcome_unknown()` means the bank may hold the order: look it up with `client.hac(range)?.find(&file)` before sending it again. ebics-kit does not build or parse payment files or statements, and does not support EBICS 2.5.
+
+## Docs
+
+- [Getting started with EBICS 3.0 in Rust](https://hupe1980.github.io/ebics-kit/docs/getting-started/): add the crate, onboard, first download and upload
+- [How EBICS works: keys, letter, BTF, order types, HAC](https://hupe1980.github.io/ebics-kit/docs/ebics/): EBICS explained: IDs, keys, letter, BTFs, transactions
+- [EBICS onboarding: INI, HIA, letter and HPB](https://hupe1980.github.io/ebics-kit/docs/onboarding/): INI, HIA, initialisation letter, HPB, hash check
+- [EBICS key change (HCS) and suspension (SPR)](https://hupe1980.github.io/ebics-kit/docs/key-management/): HCS key change, SPR suspension
+- [EBICS uploads, downloads and order status (BTU, BTD, HAC)](https://hupe1980.github.io/ebics-kit/docs/transfers/): BTU, BTD, ZIP containers, unknown outcomes, HAC order status
+- [ebics command line: EBICS 3.0 from the shell and cron](https://hupe1980.github.io/ebics-kit/docs/cli/): the `ebics` command, exit codes, JSON
+- [EBICS return codes and errors, and what to do](https://hupe1980.github.io/ebics-kit/docs/errors/): return codes and what to do
+- [Async EBICS in Rust with a sans-I/O core](https://hupe1980.github.io/ebics-kit/docs/sans-io/): async drivers
+- [Test EBICS code without a bank](https://hupe1980.github.io/ebics-kit/docs/testing/): the in-process test bank
+- [Security: how EBICS responses and keys are protected](https://hupe1980.github.io/ebics-kit/docs/security/): what is verified, how keys are kept
+- [Status: supported EBICS features and tests](https://hupe1980.github.io/ebics-kit/docs/status/): what is and is not supported
+
+## Reference
+
+- [Rust API](https://docs.rs/ebics-kit)
+- [Source and examples](https://github.com/hupe1980/ebics-kit)

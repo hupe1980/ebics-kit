@@ -10,7 +10,7 @@ ci: fmt-check lint test msrv deny one-crypto-stack library-alone
 # Which tools the gates and oracles need, and which are missing.
 doctor:
     #!/usr/bin/env bash
-    for t in cargo-deny cargo-fuzz xmllint xmlsec1 openssl zola; do
+    for t in cargo-deny cargo-fuzz xmllint xmlsec1 openssl zip zola; do
         if command -v "$t" >/dev/null; then echo "ok       $t"; else echo "missing  $t"; fi
     done
     rustup toolchain list | grep -q '^1.88' && echo "ok       rust 1.88 (MSRV)" || echo "missing  rust 1.88: rustup toolchain install 1.88"
@@ -22,7 +22,7 @@ test:
     cargo run -q --example quickstart --features testbank
     cargo run -q --example onboarding --features testbank
 
-# The oracle tests compare against xmllint, xmlsec1 and openssl. CI=1 makes a missing tool fail.
+# The oracle tests compare against xmllint, xmlsec1, openssl and zip. CI=1 makes a missing tool fail.
 oracle:
     CI=1 cargo test --all-features --lib oracle
 
@@ -66,11 +66,11 @@ install:
 
 # 100 MB through the test bank, in release mode (minutes).
 large:
-    cargo test --release --all-features --test large -- --ignored --nocapture
+    cargo test --release --all-features --test large -- --ignored --nocapture --test-threads=1
 
 # Fuzz each target (nightly + cargo-fuzz).
 fuzz seconds="60":
-    cd fuzz && for t in xml envelope keymgmt hpb info hev pipeline certificate hashes keyring; do cargo +nightly fuzz run "$t" -- -max_total_time={{seconds}} -timeout=20; done
+    cd fuzz && for t in xml envelope keymgmt hpb info hev pipeline certificate hashes keyring hac container; do cargo +nightly fuzz run "$t" -- -max_total_time={{seconds}} -timeout=20; done
 
 site:
     zola --root site serve

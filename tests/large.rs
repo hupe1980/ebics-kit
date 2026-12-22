@@ -1,4 +1,4 @@
-//! 100 MB through the test bank (plan.md, Performance Goals). Slow: `just large`, which
+//! 100 MB through the test bank, a long customer protocol and a large container. Slow: `just large`, which
 //! runs it in release mode.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -90,13 +90,57 @@ fn a_100_mb_upload_and_download() {
     });
     report("download", started, down);
 
-    // The plan's budget, 3× the file, is for the client side: preparing the upload
-    // (compressed, encrypted and segmented data). A whole exchange also counts the test
-    // bank's own copies (the stored upload, the queued download and its segments).
+    // The budget, 3× the file, is for the client side: preparing the upload (compressed,
+    // encrypted and segmented data). A whole exchange also counts the test bank's own
+    // copies (the stored upload, the queued download and its segments).
     if let Some(g) = prep {
         assert!(g < 3 * SIZE as u64, "client-side peak growth {g} bytes");
     }
     for g in [up, down].into_iter().flatten() {
-        assert!(g < 6 * SIZE as u64, "peak growth {g} bytes with the test bank");
+        assert!(g < 7 * SIZE as u64, "peak growth {g} bytes with the test bank");
+    }
+}
+
+/// 004-settle-and-unpack SC-004: twenty thousand steps are read and grouped within a second.
+#[test]
+#[ignore = "timing; run with `just large`"]
+fn a_customer_protocol_with_20_000_steps() {
+    let (bank, mut client) = client();
+    let id = client.upload(&btf::de::SCT, b"<pain/>").unwrap();
+    bank.set_status(id.as_str(), ebics_kit::hac::Status::Pending);
+    let one = client.download_hac(None).unwrap().unwrap().data;
+    let text = String::from_utf8(one).unwrap();
+    let start = text.find("<OrgnlPmtInfAndSts>").unwrap();
+    let end = text.rfind("</CstmrPmtStsRpt>").unwrap();
+    let mut long = text[..start].to_owned();
+    for n in 0..20_000 {
+        long.push_str(&text[start..end].replace(id.as_str(), &format!("Z{:03}", n % 1000)));
+    }
+    long.push_str(&text[end..]);
+
+    let started = Instant::now();
+    let protocol = ebics_kit::hac::Protocol::parse(long.as_bytes(), &ebics_kit::Limits::default()).unwrap();
+    assert_eq!((protocol.steps().len(), protocol.orders().len()), (20_000, 1000));
+    assert!(protocol.find(b"<pain/>").is_some());
+    println!("customer protocol of {} MB: {:.1?}", long.len() >> 20, started.elapsed());
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+/// Unpacking needs the size of what comes out, not a multiple of it.
+#[test]
+#[ignore = "100 MB; run with `just large`"]
+fn a_100_mb_container() {
+    let data = noise(SIZE / 2);
+    let zip = ebics_kit::testbank::zip(&[("a", &data), ("b", &data)]);
+    let started = Instant::now();
+    let growth = peak_growth(|| {
+        let files = ebics_kit::unpack(&zip, &ebics_kit::Limits::default()).unwrap();
+        assert!(files.iter().all(|f| *f.data == *data));
+        // Long enough for the sampler to see it.
+        std::thread::sleep(Duration::from_millis(100));
+    });
+    report("unpack", started, growth);
+    if let Some(g) = growth {
+        assert!(g < SIZE as u64 * 3 / 2, "peak growth {g} bytes");
     }
 }

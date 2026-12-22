@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use ebics_kit::{Btf, Date, btf};
+use ebics_kit::{Btf, Date, OrderId, btf};
 
 const AFTER_HELP: &str = "\
 Profile:
@@ -18,10 +18,11 @@ Exit codes:
   0  success, also when there was nothing new
   1  failure
   2  usage: unknown option, BTF or date; no passphrase source
-  3  outcome unknown: the bank may hold the order; follow the hint (`ebics hac`
+  3  outcome unknown: the bank may hold the order; follow the hint (`ebics orders FILE`
      after an upload), never send it blindly again
   4  waiting: not activated yet, bank keys not accepted or changed, key change
-     unresolved, suspended";
+     unresolved, suspended
+  5  the bank does not carry the order out (`ebics orders FILE`): safe to upload again";
 
 /// EBICS 3.0 from the shell: onboard with a bank, download statements, upload payment
 /// files.
@@ -96,6 +97,9 @@ pub(crate) enum Command {
         btf: Btf,
         #[command(flatten)]
         fetch: Fetch,
+        /// Store the files inside a ZIP container instead of the container
+        #[arg(long)]
+        unpack: bool,
     },
     /// Upload a payment file and print the bank's order ID. Never resends
     Upload {
@@ -104,6 +108,22 @@ pub(crate) enum Command {
         btf: Btf,
         /// The file to send, as is
         file: PathBuf,
+    },
+    /// Show where uploaded orders stand (HAC). With FILE or --order: whether the bank holds
+    /// that one, also as the exit code
+    Orders {
+        /// The uploaded file: found by its content
+        #[arg(conflicts_with = "order")]
+        file: Option<PathBuf>,
+        /// The order ID the bank assigned
+        #[arg(long, value_name = "ID", value_parser = parse_order_id)]
+        order: Option<OrderId>,
+        /// First day (YYYY-MM-DD) [default: 10 days ago]
+        #[arg(long, value_parser = parse_date, requires = "to")]
+        from: Option<Date>,
+        /// Last day (YYYY-MM-DD) [default: today]
+        #[arg(long, value_parser = parse_date, requires = "from")]
+        to: Option<Date>,
     },
     /// Download the customer protocol (HAC) like a file
     Hac {
@@ -185,6 +205,10 @@ fn parse_btf(s: &str) -> Result<Btf, String> {
         "no preset named `{s}`; presets: {}; or give a full BTF such as EOP/DE/-/ZIP/camt.053",
         names.join(", ")
     ))
+}
+
+fn parse_order_id(s: &str) -> Result<OrderId, String> {
+    OrderId::new(s).map_err(|e| e.to_string())
 }
 
 fn parse_date(s: &str) -> Result<Date, String> {

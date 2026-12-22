@@ -32,7 +32,9 @@ use crate::auth;
 use crate::btf::Btf;
 use crate::client::{Response, Transport, TransportError};
 use crate::crypto::{self, Dek, PublicKey, SystemRng};
+use crate::date::{DateRange, Timestamp};
 use crate::error::Error;
+use crate::hac::Status;
 use crate::keyring::Keyring;
 use crate::keys::{Certificate, ExpectedHashes, Keys};
 use crate::limits::Limits;
@@ -46,6 +48,7 @@ use crate::xml::{self, Element, NS_DS, NS_H000, NS_H005, NS_S002};
 pub const URL: &str = "https://testbank.invalid/ebicsweb";
 /// The host ID of every test bank.
 pub const HOST: &str = "TESTBANK";
+const PAIN_002: &str = "urn:iso:std:iso:20022:tech:xsd:pain.002.001.03";
 
 /// A fault for the next request ([`TestBank::inject`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -82,6 +85,15 @@ pub struct Upload {
     pub btf: Btf,
     /// The data, verified against its A006 signature.
     pub data: Vec<u8>,
+    /// The customer.
+    pub partner: String,
+    /// The user who sent it.
+    pub user: String,
+    /// When it arrived.
+    pub at: Timestamp,
+    /// What the customer protocol (HAC) reports: [`Status::Accepted`] unless
+    /// [`TestBank::set_status`] says otherwise.
+    pub status: Status,
 }
 
 #[derive(Default)]
@@ -294,6 +306,14 @@ impl TestBank {
     #[must_use]
     pub fn uploads(&self) -> Vec<Upload> {
         self.lock().uploads.clone()
+    }
+
+    /// Sets what the customer protocol (HAC) reports for an upload. Returns whether the bank
+    /// has that order.
+    pub fn set_status(&self, order_id: &str, status: Status) -> bool {
+        let mut s = self.lock();
+        let upload = s.uploads.iter_mut().find(|u| u.order_id == order_id);
+        upload.map(|u| u.status = status).is_some()
     }
 
     /// How many downloads wait for a receipt or a first fetch.
@@ -840,7 +860,15 @@ impl State {
             return Ok(ReturnCode::SIGNATURE_VERIFICATION_FAILED);
         }
         match btf {
-            Some(btf) => self.uploads.push(Upload { order_id: order_id.to_owned(), btf, data }),
+            Some(btf) => self.uploads.push(Upload {
+                order_id: order_id.to_owned(),
+                btf,
+                data,
+                partner: partner.to_owned(),
+                user: user.to_owned(),
+                at: Timestamp::now(),
+                status: Status::Accepted,
+            }),
             None => {
                 // HCS: the three new keys replace the current ones at once.
                 let od = xml::parse(&data, &Limits::default())?;
@@ -1020,14 +1048,19 @@ impl State {
                     }
                     "HAC" => {
                         // Without a date range, a bank reports what was not acknowledged yet.
-                        let ranged = find(details, &["StandardOrderParams", "DateRange"]).is_ok();
-                        let from = if ranged { 0 } else { self.hac_acknowledged };
-                        if from < self.uploads.len() {
-                            hac = (!ranged).then_some(self.uploads.len());
-                            (Some(self.hac(from)), None)
-                        } else {
-                            (None, None)
-                        }
+                        let range = find(details, &["StandardOrderParams", "DateRange"]).ok();
+                        let range = range.map(read_range).transpose()?;
+                        let mut listed: Vec<&Upload> = match range {
+                            Some(r) => self
+                                .uploads
+                                .iter()
+                                .filter(|u| u.at.date().is_some_and(|d| r.start() <= d && d <= r.end()))
+                                .collect(),
+                            None => self.uploads.iter().skip(self.hac_acknowledged).collect(),
+                        };
+                        listed.retain(|u| u.partner == partner);
+                        hac = range.is_none().then_some(self.uploads.len());
+                        ((!listed.is_empty()).then(|| protocol(&listed)), None)
                     }
                     "HTD" | "HKD" => (Some(self.htd(&partner, &user, &order_type)), None),
                     "HAA" => (Some(self.haa()), None),
@@ -1076,20 +1109,6 @@ impl State {
                 fault,
             ),
         }
-    }
-
-    fn hac(&self, from: usize) -> Vec<u8> {
-        let mut s = String::from(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.002.001.10\"><CstmrPmtStsRpt>",
-        );
-        for u in &self.uploads[from..] {
-            s.push_str(&format!(
-                "<OrgnlGrpInfAndSts><OrgnlMsgId>{}</OrgnlMsgId><GrpSts>ACCP</GrpSts></OrgnlGrpInfAndSts>",
-                u.order_id
-            ));
-        }
-        s.push_str("</CstmrPmtStsRpt></Document>\n");
-        s.into_bytes()
     }
 
     fn htd(&self, partner: &str, user: &str, order_type: &str) -> Vec<u8> {
@@ -1150,6 +1169,120 @@ impl State {
         }
         xml::write::document(&doc)
     }
+}
+
+fn read_range(e: &Element) -> Result<DateRange, Error> {
+    let day = |name| tok(e, &[name]).and_then(|s| s.parse());
+    DateRange::new(day("Start")?, day("End")?)
+}
+
+/// The customer protocol (EBICS 3.0.2 §10): the steps that lead to each upload's status.
+fn protocol(uploads: &[&Upload]) -> Vec<u8> {
+    const UP: (&str, &str) = ("FILE_UPLOAD", "TS01");
+    const SIGNED: (&str, &str) = ("ES_VERIFICATION", "DS01");
+    const WAITS: (&str, &str) = ("VEU_FORWARDING", "DS06");
+    const POSITIVE: (&str, &str) = ("ORDER_HAC_FINAL_POS", "");
+    const NEGATIVE: (&str, &str) = ("ORDER_HAC_FINAL_NEG", "");
+
+    let e = |name| Element::new(PAIN_002, None, name);
+    let leaf = |name, value: &str| e(name).text(value);
+    let id = |name: &str, value: &str| {
+        e("Othr").child(leaf("Id", value)).child(e("SchmeNm").child(leaf("Prtry", name)))
+    };
+    let mut report = e("CstmrPmtStsRpt")
+        .child(
+            e("GrpHdr")
+                .child(leaf("MsgId", "HAC1"))
+                .child(leaf("CreDtTm", &Timestamp::now().to_string()))
+                .child(e("InitgPty").child(e("Id").child(e("OrgId").child(id("HostID", HOST))))),
+        )
+        .child(
+            e("OrgnlGrpInfAndSts").child(leaf("OrgnlMsgId", "EBICS")).child(leaf("OrgnlMsgNmId", "EBICS")),
+        );
+    for u in uploads {
+        let steps: &[(&str, &str)] = match u.status {
+            Status::Pending => &[UP],
+            Status::AwaitingSignatures => &[UP, SIGNED, WAITS],
+            Status::Accepted => &[UP, SIGNED, POSITIVE],
+            Status::Rejected => &[UP, ("ES_VERIFICATION", "DS0B"), NEGATIVE],
+            Status::Cancelled => &[UP, SIGNED, WAITS, ("VEU_CANCEL_ORDER", "DS02"), POSITIVE],
+            Status::Duplicate => &[("FILE_UPLOAD", "AM05"), NEGATIVE],
+        };
+        let btf = &u.btf;
+        let digest: String = crypto::sha256(&u.data).iter().map(|b| format!("{b:02X}")).collect();
+        for (action, reason) in steps {
+            let mut org = e("OrgId")
+                .child(id("UserID", &u.user))
+                .child(id("PartnerID", &u.partner))
+                .child(id("OrderID", &u.order_id))
+                .child(id("AdminOrderType", "BTU"))
+                .child(id("ServiceName", btf.service_name()))
+                .child(id("MsgName", btf.message().name()))
+                .child(id("TimeStamp", &u.at.to_string()))
+                .child(id("DataDigest", &digest));
+            let optional = [
+                ("Scope", btf.get_scope()),
+                ("ServiceOption", btf.get_option()),
+                ("ContainerType", btf.get_container().map(|c| c.as_str())),
+            ];
+            for (name, value) in optional {
+                if let Some(value) = value {
+                    org = org.child(id(name, value));
+                }
+            }
+            let mut status =
+                e("StsRsnInf").child(e("Orgtr").child(leaf("Nm", &u.partner)).child(e("Id").child(org)));
+            if !reason.is_empty() {
+                status = status.child(e("Rsn").child(leaf("Cd", reason)));
+            }
+            report = report.child(e("OrgnlPmtInfAndSts").child(leaf("OrgnlPmtInfId", action)).child(status));
+        }
+    }
+    xml::write::document(&e("Document").declare("", PAIN_002).child(report))
+}
+
+/// A ZIP archive of these entries, deflated, as banks send statements.
+#[must_use]
+pub fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write as _;
+    let (mut out, mut directory) = (Vec::new(), Vec::new());
+    let u32 = |n: usize| (n as u32).to_le_bytes();
+    let u16 = |n: usize| (n as u16).to_le_bytes();
+    for (name, data) in entries {
+        let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        // Writing to a Vec does not fail.
+        let _ = packed.write_all(data);
+        let packed = packed.finish().unwrap_or_default();
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        // Version, flags (UTF-8 names), method, time, date (1980-01-01), CRC, sizes, lengths.
+        let mut header = vec![20, 0, 0, 8, 8, 0, 0, 0, 0x21, 0];
+        header.extend(crc.sum().to_le_bytes());
+        header.extend(u32(packed.len()));
+        header.extend(u32(data.len()));
+        header.extend(u16(name.len()));
+        header.extend([0, 0]);
+
+        directory.extend(b"PK\x01\x02\x14\x00");
+        directory.extend(&header);
+        directory.extend([0; 10]);
+        directory.extend(u32(out.len()));
+        directory.extend(name.as_bytes());
+
+        out.extend(b"PK\x03\x04");
+        out.extend(&header);
+        out.extend(name.as_bytes());
+        out.extend(packed);
+    }
+    let start = out.len();
+    out.extend(&directory);
+    out.extend(b"PK\x05\x06\0\0\0\0");
+    out.extend(u16(entries.len()));
+    out.extend(u16(entries.len()));
+    out.extend(u32(directory.len()));
+    out.extend(u32(start));
+    out.extend([0, 0]);
+    out
 }
 
 fn hpd() -> Vec<u8> {

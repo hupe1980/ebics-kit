@@ -83,3 +83,17 @@ path = "fuzz_targets/keyring.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "hac"
+path = "fuzz_targets/hac.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "container"
+path = "fuzz_targets/container.rs"
+test = false
+doc = false
+bench = false

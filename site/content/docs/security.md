@@ -2,6 +2,9 @@
 title = "Security"
 description = "What ebics-kit verifies, how it keeps keys, and what it relies on you for."
 weight = 70
+
+[extra]
+seo_title = "Security: how EBICS responses and keys are protected"
 +++
 
 ## What is verified
@@ -20,6 +23,9 @@ weight = 70
 - **Downloaded data** is decrypted only after every segment arrived and verified, in
   order. The zlib stream must end exactly, with a matching checksum, under the
   `max_order_data_bytes` limit. All decryption failures look the same.
+- **ZIP containers**: every entry's size and CRC-32, and that its two headers agree, before
+  the first is returned. Count and total size are bounded (`max_files`,
+  `max_unpacked_bytes`). Entry names are data, never paths.
 - **The bank's keys** are accepted only after `confirm` compared their SHA-256 hashes
   with the ones you typed in from the bank's letter.
 - **XML** from the bank may not contain a DOCTYPE, entities, processing instructions or
@@ -49,9 +55,9 @@ EBICS and for TLS.
 ## Testing
 
 Signatures, encryption and canonicalisation are checked against xmllint, xmlsec1 and
-OpenSSL in CI. Every parser of bank bytes is fuzzed: XML, the response envelope, key management,
-HPB, the info orders, HEV, the order-data pipeline, certificates, letter hashes and the
-keyring file.
+OpenSSL in CI, ZIP containers against Info-ZIP. Every parser of bank bytes is fuzzed: XML, the response envelope, key management,
+HPB, the info orders, HEV, the order-data pipeline, certificates, letter hashes, the
+keyring file, the customer protocol and ZIP containers.
 
 Report vulnerabilities privately through
 [GitHub security advisories](https://github.com/hupe1980/ebics-kit/security/advisories/new).

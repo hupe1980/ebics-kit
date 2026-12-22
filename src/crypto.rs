@@ -1,7 +1,7 @@
 //! The EBICS cryptography over aws-lc-rs: A006, X002 and E002.
 
 use aws_lc_rs::cipher::{
-    AES_128, DecryptingKey, DecryptionContext, EncryptingKey, EncryptionContext, UnboundCipherKey,
+    AES_128, DecryptionContext, EncryptingKey, EncryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey,
 };
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
 use aws_lc_rs::iv::FixedLength;
@@ -261,17 +261,11 @@ impl Dek {
     /// the same error.
     pub fn decrypt(&self, mut data: Vec<u8>) -> Result<Vec<u8>, Error> {
         let fail = || Error::integrity("the transaction key could not be decrypted");
-        if data.is_empty() || !data.len().is_multiple_of(16) {
-            return Err(fail());
-        }
-        let k = UnboundCipherKey::new(&AES_128, self.0.as_ref()).map_err(|_| fail())?;
-        let dec = DecryptingKey::cbc(k).map_err(|_| fail())?;
-        dec.decrypt(&mut data, DecryptionContext::Iv128(FixedLength::from([0u8; 16]))).map_err(|_| fail())?;
-        let pad = usize::from(data[data.len() - 1]);
-        if pad == 0 || pad > 16 {
-            return Err(fail());
-        }
-        data.truncate(data.len() - pad);
+        let key = UnboundCipherKey::new(&AES_128, self.0.as_ref()).map_err(|_| fail())?;
+        let dec = PaddedBlockDecryptingKey::cbc_iso10126(key).map_err(|_| fail())?;
+        let zero_iv = DecryptionContext::Iv128(FixedLength::from([0u8; 16]));
+        let len = dec.decrypt(&mut data, zero_iv).map_err(|_| fail())?.len();
+        data.truncate(len);
         Ok(data)
     }
 }

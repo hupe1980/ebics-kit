@@ -171,6 +171,33 @@ pub(crate) fn parse(input: &[u8], limits: &Limits) -> Result<Element, Error> {
     if input.len() > limits.max_response_bytes {
         return Err(Error::limit("max_response_bytes", limits.max_response_bytes, input.len()));
     }
+    read(input, limits, None)
+}
+
+/// Parses a document that repeats one element: every element `name` with `depth` ancestors
+/// goes to `each` when it closes and is then forgotten. The element limit applies to each
+/// record on its own and to everything outside the records. Returns the rest of the tree.
+pub(crate) fn parse_records(
+    input: &[u8],
+    limits: &Limits,
+    (depth, name): (usize, &str),
+    each: &mut dyn FnMut(Element) -> Result<(), Error>,
+) -> Result<Element, Error> {
+    if input.len() > limits.max_order_data_bytes {
+        return Err(Error::limit("max_order_data_bytes", limits.max_order_data_bytes, input.len()));
+    }
+    read(input, limits, Some(Records { depth, name, each, outside: 0 }))
+}
+
+struct Records<'a> {
+    depth: usize,
+    name: &'a str,
+    each: &'a mut dyn FnMut(Element) -> Result<(), Error>,
+    /// The elements counted before the open record.
+    outside: usize,
+}
+
+fn read(input: &[u8], limits: &Limits, mut records: Option<Records<'_>>) -> Result<Element, Error> {
     let mut reader = quick_xml::Reader::from_reader(input);
     {
         let cfg = reader.config_mut();
@@ -196,6 +223,12 @@ pub(crate) fn parse(input: &[u8], limits: &Limits) -> Result<Element, Error> {
                 if root.is_some() {
                     return Err(Error::malformed("content after the root element"));
                 }
+                let el = start_element(s, &mut scopes, limits)?;
+                let opens_record = records.as_mut().filter(|r| stack.len() == r.depth && el.name == r.name);
+                if let Some(r) = opens_record {
+                    r.outside = elements;
+                    elements = 0;
+                }
                 elements += 1;
                 if elements > limits.max_xml_elements {
                     return Err(Error::limit("max_xml_elements", limits.max_xml_elements, elements));
@@ -203,10 +236,9 @@ pub(crate) fn parse(input: &[u8], limits: &Limits) -> Result<Element, Error> {
                 if stack.len() >= limits.max_xml_depth {
                     return Err(Error::limit("max_xml_depth", limits.max_xml_depth, stack.len() + 1));
                 }
-                let el = start_element(s, &mut scopes, limits)?;
                 if empty {
                     scopes.pop();
-                    close(el, &mut stack, &mut root);
+                    close(el, &mut stack, &mut root, &mut records, &mut elements)?;
                 } else {
                     stack.push(el);
                 }
@@ -215,7 +247,7 @@ pub(crate) fn parse(input: &[u8], limits: &Limits) -> Result<Element, Error> {
                 flush_text(&mut text, &mut stack, limits)?;
                 let el = stack.pop().ok_or_else(|| Error::malformed("unexpected end tag"))?;
                 scopes.pop();
-                close(el, &mut stack, &mut root);
+                close(el, &mut stack, &mut root, &mut records, &mut elements)?;
             }
             Event::Text(t) => {
                 let s = t.xml_content(XmlVersion::Implicit1_0);
@@ -263,11 +295,22 @@ pub(crate) fn parse(input: &[u8], limits: &Limits) -> Result<Element, Error> {
     root.ok_or_else(|| Error::malformed("no root element"))
 }
 
-fn close(el: Element, stack: &mut [Element], root: &mut Option<Element>) {
+fn close(
+    el: Element,
+    stack: &mut [Element],
+    root: &mut Option<Element>,
+    records: &mut Option<Records<'_>>,
+    elements: &mut usize,
+) -> Result<(), Error> {
+    if let Some(r) = records.as_mut().filter(|r| stack.len() == r.depth && el.name == r.name) {
+        *elements = r.outside;
+        return (r.each)(el);
+    }
     match stack.last_mut() {
         Some(parent) => parent.children.push(Node::Element(el)),
         None => *root = Some(el),
     }
+    Ok(())
 }
 
 fn push_text(text: &mut String, s: &str, stack: &[Element], limits: &Limits) -> Result<(), Error> {

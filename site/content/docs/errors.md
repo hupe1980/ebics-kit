@@ -2,6 +2,9 @@
 title = "Errors"
 description = "One actionable line per failure: the return code, the phase, the order ID and the next step."
 weight = 40
+
+[extra]
+seo_title = "EBICS return codes and errors, and what to do"
 +++
 
 Every failure is one `ebics_kit::Error`. Its `Display` is one line: the operation, the
@@ -31,6 +34,7 @@ upload SCT/-/-/pain.001, transfer segment 2/3: bank returned 091103 EBICS_TX_MES
 | `091005 EBICS_INVALID_ORDER_IDENTIFIER` | The BTF is not permitted for this subscriber | Compare with `haa()` and `htd()` |
 | `BankKeysChanged` (`091008`) | The bank changed its keys | `forget_bank_keys`, fetch and confirm the new ones |
 | `091103 EBICS_TX_MESSAGE_REPLAY` | Timestamp outside the tolerance, or a nonce reused | Check the system clock (NTP) |
+| `091115 EBICS_ORDERID_ALREADY_EXISTS` | The bank already has this content; an earlier attempt arrived | Look it up with `hac(range)`; do not send it again |
 | `090005` | No data | Not an error: `download` returns `Ok(None)` |
 | `AwaitingActivation` | HPB before the bank activated the subscriber | Wait; send the letter if you have not |
 | `NotReady` | The keyring cannot place orders yet: onboarding unfinished, or a key change unresolved | Do what the message says (`state().next_step()`) |
@@ -38,10 +42,11 @@ upload SCT/-/-/pain.001, transfer segment 2/3: bank returned 091103 EBICS_TX_MES
 | `NotEbics` | The server answered with something else: a login page, a proxy error | Check the URL |
 | `Untrusted` | A response failed verification; nothing in it was used | If it repeats, ask the bank whether its keys changed |
 | `Limit` | A response exceeded a `Limits` bound | Raise the limit if the bank is right |
+| `Container` | A ZIP container is damaged or uses something banks do not | `data` still holds the archive: store it, and ask the bank |
 | `Integrity` | Downloaded data failed a check (zlib, padding, segment order) | Nothing was acknowledged; download again |
 
-After an unknown outcome, what to do depends on the order: check HAC before sending an
-upload again; call `send_key_change` again after HCS, which asks the bank first; send
+After an unknown outcome, what to do depends on the order: look an upload up with
+`hac(range)` before sending it again; call `send_key_change` again after HCS, which asks the bank first; send
 SPR again, which is harmless. The message says which.
 
 Text the bank sends (`ReportText`) is quoted with control characters and bidirectional

@@ -7,6 +7,7 @@ use crate::core::{Env, download, hev, upload};
 use crate::crypto::SystemRng;
 use crate::date::{DateRange, Timestamp};
 use crate::error::{Error, Phase};
+use crate::hac;
 use crate::ids::{HostId, OrderId};
 use crate::message::{self, info};
 use crate::session::{Rights, Session};
@@ -161,8 +162,8 @@ impl<T: Transport> Client<T> {
     /// Uploads `data` (for example a pain.001 file) as `btf`.
     ///
     /// Three outcomes: `Ok` — the bank holds the order; `Err` with
-    /// [`Error::outcome_unknown`] — the bank may hold it, check [`hac`](Self::hac) before
-    /// sending it again; any other `Err` — the bank does not hold it.
+    /// [`Error::outcome_unknown`] — the bank may hold it, look it up with [`hac`](Self::hac)
+    /// before sending it again; any other `Err` — the bank does not hold it.
     ///
     /// # Errors
     /// See above.
@@ -245,11 +246,25 @@ impl<T: Transport> Client<T> {
         self.downloaded(&download::Order::btd(btf.clone(), Some(range)))
     }
 
-    /// The customer protocol (HAC, pain.002): what happened to each order.
+    /// The customer protocol (HAC) of a period: what the bank did with each order. Empty if
+    /// it lists nothing.
+    ///
+    /// Settles an upload whose outcome is unknown: see [`hac`](crate::hac). Asking for a
+    /// period leaves the protocol of [`download_hac`](Self::download_hac) untouched.
     ///
     /// # Errors
     /// The bank's refusal or a verification failure.
-    pub fn hac(&mut self, range: Option<DateRange>) -> Result<Option<Downloaded<'_, T>>, Error> {
+    pub fn hac(&mut self, range: DateRange) -> Result<hac::Protocol, Error> {
+        let order = download::Order::hac(Some(range));
+        Ok(self.info_opt(&order, hac::Protocol::parse)?.unwrap_or_default())
+    }
+
+    /// The customer protocol as a file (pain.002), to store it. Without a range: what was
+    /// not acknowledged yet. [`hac::Protocol::parse`] reads it.
+    ///
+    /// # Errors
+    /// The bank's refusal or a verification failure.
+    pub fn download_hac(&mut self, range: Option<DateRange>) -> Result<Option<Downloaded<'_, T>>, Error> {
         self.downloaded(&download::Order::hac(range))
     }
 
@@ -258,18 +273,26 @@ impl<T: Transport> Client<T> {
         order: download::Order,
         parse: fn(&[u8], &crate::Limits) -> Result<R, Error>,
     ) -> Result<R, Error> {
-        let op = order.to_string();
-        let received = self.run_download(&order)?.ok_or_else(|| {
+        self.info_opt(&order, parse)?.ok_or_else(|| {
             Error::new(crate::ErrorKind::Bank {
                 code: crate::ReturnCode::NO_DOWNLOAD_DATA_AVAILABLE,
                 report: String::new(),
             })
-            .with_operation(op.clone())
-        })?;
+            .with_operation(order.to_string())
+        })
+    }
+
+    /// Downloads and reads something that is not consumed, then sends the receipt.
+    fn info_opt<R>(
+        &mut self,
+        order: &download::Order,
+        parse: fn(&[u8], &crate::Limits) -> Result<R, Error>,
+    ) -> Result<Option<R>, Error> {
+        let Some(received) = self.run_download(order)? else { return Ok(None) };
         let (data, receipt) = received.into_parts();
-        let parsed = parse(&data, &self.session.limits).map_err(|e| e.with_operation(op.clone()));
+        let parsed = parse(&data, &self.session.limits).map_err(|e| e.with_operation(order.to_string()));
         self.receipt(&receipt, parsed.is_ok())?;
-        parsed
+        parsed.map(Some)
     }
 
     /// The subscriber's rights and accounts (HTD).
@@ -364,13 +387,24 @@ impl<T> fmt::Debug for Client<T> {
 #[must_use = "the bank delivers the data again unless you acknowledge it"]
 pub struct Downloaded<'c, T: Transport> {
     client: &'c mut Client<T>,
-    /// The data: decrypted and inflated, otherwise exactly as the bank sent it (a camt.053
-    /// file, or a ZIP of them).
+    /// The data: decrypted and inflated, otherwise exactly as the bank sent it: a camt.053
+    /// file, or a ZIP of them ([`files`](Self::files) unpacks it).
     pub data: Vec<u8>,
     receipt: download::Receipt,
 }
 
 impl<T: Transport> Downloaded<'_, T> {
+    /// The documents in [`data`](Self::data): the files of a ZIP container, all checked, or
+    /// the download itself if it is not one. See [`unpack`](crate::unpack).
+    ///
+    /// # Errors
+    /// [`ErrorKind::Container`](crate::ErrorKind::Container) or
+    /// [`ErrorKind::Limit`](crate::ErrorKind::Limit). `data` is untouched: store it as it is,
+    /// then acknowledge or reject it.
+    pub fn files(&self) -> Result<Vec<crate::File<'_>>, Error> {
+        crate::unpack(&self.data, &self.client.session.limits)
+    }
+
     /// Tells the bank the data arrived. It will not deliver it again.
     ///
     /// # Errors

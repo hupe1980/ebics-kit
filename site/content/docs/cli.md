@@ -2,6 +2,9 @@
 title = "The ebics command"
 description = "Onboarding, statements and payment files from the shell and cron, without writing Rust."
 weight = 35
+
+[extra]
+seo_title = "ebics command line: EBICS 3.0 from the shell and cron"
 +++
 
 ```console
@@ -46,9 +49,11 @@ bank.
 | `letter` | the letter again, as HTML or `--text` |
 | `status` | state and next step, no network |
 | `accept` | fetch the bank's keys (HPB), accept after the hashes match; again after the bank changed its keys |
-| `download BTF` | every pending file to `--dir`, each acknowledged after it is on disk; `--from`/`--to`, `--no-ack` |
+| `download BTF` | every pending file to `--dir`, each acknowledged after it is on disk; `--unpack` stores the files inside a ZIP; `--from`/`--to`, `--no-ack` |
 | `upload BTF FILE` | send a file, print the order ID |
-| `hac` | the customer protocol, like `download` |
+| `orders` | where the orders of the last ten days stand; `--from`/`--to` |
+| `orders FILE`, `orders --order ID` | whether the bank holds that one, also as the exit code |
+| `hac` | the customer protocol as a file, like `download` |
 | `rights`, `btfs`, `bank` | HTD, HAA, HEV and HPD |
 | `change-keys` | replace all three keys (HCS); no letter needed |
 | `suspend` | suspend the keys (SPR) when they may be compromised; asks for the user ID |
@@ -74,14 +79,18 @@ type `C53`, `CCT`, `XE2`; `ebics btfs --presets` lists them) or written in full:
 - **`--json`**: one JSON document on standard output; errors as
   `{"error":{"kind","code","code_name","message","hint","order_id","exit"}}` on
   standard error.
+- **Unknown outcome**: `ebics orders FILE` finds the upload by its content. 0: the bank has
+  it. 5: it will not carry it out, send it again. 3: not listed, still unknown.
 - **Files**: `<yyyymmddThhmmssZ>-<message>.zip|xml`, written completely under a temporary
-  name, synced, then linked; never replacing a file. The receipt goes out only after.
+  name, synced, then linked; never replacing a file. The receipt goes out only after. From
+  a ZIP only the ending of a name is used, never the name; `--json` reports it as `entry`.
 
 | Exit | Meaning |
 |---|---|
 | 0 | success, also "nothing new" |
 | 1 | failure |
 | 2 | usage: unknown option, BTF or date; no passphrase source |
-| 3 | outcome unknown: the bank may hold the order. After `upload`: run `ebics hac`, do not send again. After `change-keys` or `suspend`: run the same command again |
+| 3 | outcome unknown: the bank may hold the order. After `upload`: run `ebics orders FILE`, do not send again. After `change-keys` or `suspend`: run the same command again |
 | 4 | waiting: not activated yet, bank keys not accepted or changed, a key change unresolved, suspended |
+| 5 | `ebics orders FILE`: the bank rejected or cancelled the order; it can be sent again |
 

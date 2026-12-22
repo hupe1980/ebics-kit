@@ -26,12 +26,15 @@ pub mod exit {
     pub const FAILURE: i32 = 1;
     /// Wrong usage: an unknown option, BTF or date, a missing passphrase source.
     pub const USAGE: i32 = 2;
-    /// The order may or may not have reached the bank. After an upload: check `ebics hac`,
+    /// The order may or may not have reached the bank. After an upload: `ebics orders FILE`,
     /// do not resend. After `change-keys` or `suspend`: run the command again.
     pub const OUTCOME_UNKNOWN: i32 = 3;
     /// Waiting for the bank or the operator: not activated yet, bank keys not accepted or
     /// changed, a key change unresolved, the subscriber suspended.
     pub const WAITING: i32 = 4;
+    /// `ebics orders FILE`: the bank does not carry the order out, so it can be sent again.
+    /// Not [`FAILURE`]: a script must not take a lost connection for this answer.
+    pub const REFUSED: i32 = 5;
 }
 
 /// Connects to the bank: one transport per run.
@@ -83,7 +86,7 @@ where
         Ok(out) => {
             let _ = if json { writeln!(ctx.out, "{}", out.json) } else { write!(ctx.out, "{}", out.text) };
             let _ = ctx.out.flush();
-            exit::OK
+            out.exit
         }
         Err(failure) => {
             report(&failure, json, ctx);
@@ -94,6 +97,7 @@ where
 
 /// What a command prints on success.
 pub(crate) struct Output {
+    pub exit: i32,
     pub text: String,
     pub json: serde_json::Value,
 }
@@ -149,6 +153,7 @@ impl Failure {
                 ErrorKind::Transport(_) => "transport",
                 ErrorKind::Invalid(_) => "invalid",
                 ErrorKind::Limit { .. } => "limit",
+                ErrorKind::Container { .. } => "container",
                 ErrorKind::Integrity(_) => "integrity",
                 ErrorKind::NotOffered(_) => "not_offered",
                 ErrorKind::NotReady { .. } => "not_ready",
@@ -172,7 +177,9 @@ impl Failure {
                 Some(op) if op.starts_with("SPR") => {
                     "run `ebics suspend` again; suspending twice is harmless"
                 }
-                _ => "run `ebics hac` to see whether the bank holds the order; do not upload it again before",
+                _ => {
+                    "run `ebics orders FILE` to see whether the bank holds the file; do not upload it again before"
+                }
             });
         }
         match e.kind() {
@@ -181,6 +188,9 @@ impl Failure {
             ),
             ErrorKind::BankKeysChanged => Some("run `ebics accept` with the hashes of the bank's new keys"),
             ErrorKind::NotReady { .. } => Some("run `ebics status` to see the next step"),
+            ErrorKind::Container { .. } => {
+                Some("the bank keeps the file; download it without --unpack to store the container")
+            }
             ErrorKind::Suspended => Some("start over with new keys: `ebics setup --new-keys`"),
             _ => None,
         }

@@ -10,6 +10,8 @@ before anything about it is verified. Treat any of these as a security bug:
   or a serialised state;
 - bank keys accepted without the hash check;
 - an upload, key change or suspension reported as refused although the bank may hold it;
+- an order the bank holds shown as rejected, cancelled or safe to send again;
+- an entry name from an archive used as a path;
 - a key change that leaves the keyring without the keys the bank holds.
 
 ## Reporting

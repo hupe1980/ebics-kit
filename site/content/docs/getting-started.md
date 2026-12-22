@@ -2,6 +2,9 @@
 title = "Getting started"
 description = "Add ebics-kit, onboard once, then download statements and upload payment files."
 weight = 10
+
+[extra]
+seo_title = "Getting started with EBICS 3.0 in Rust"
 +++
 
 EBICS 3.0 moves SEPA payment files to the bank and statements back, signed and
@@ -14,7 +17,7 @@ the **host ID**, your **partner ID** and **user ID**.
 
 ```toml
 [dependencies]
-ebics-kit = "0.1"
+ebics-kit = "0.2"
 ```
 
 The default feature `ureq` brings the blocking HTTPS client. Rust 1.88 or newer.
@@ -51,15 +54,18 @@ let keyring = Keyring::open("acme.ebics", passphrase)?;
 let mut bank = Client::new(keyring.session()?)?;
 
 while let Some(statement) = bank.download(&btf::de::CAMT_053)? {
-    store(&statement.data)?;
+    for file in statement.files()? {
+        store(&file.data)?;
+    }
     statement.acknowledge()?;
 }
 
 let order_id = bank.upload(&btf::de::SCT, &pain001)?;
 ```
 
-`statement.data` is the file exactly as the bank delivered it (often a ZIP of camt.053
-documents), decrypted and inflated. Reading and writing the ISO 20022 XML is not part of
+`files()` unpacks the ZIP banks send statements in; `statement.data` is the download as the
+bank sent it. If an upload ends with an unknown outcome,
+[ask the customer protocol](@/docs/transfers.md#uploads) before sending it again. Reading and writing the ISO 20022 XML is not part of
 this crate.
 
 ## Try it without a bank

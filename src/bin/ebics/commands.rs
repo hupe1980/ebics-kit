@@ -5,14 +5,16 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use ebics_kit::hac::{Order, Status};
 use ebics_kit::{
-    Btf, Client, DateRange, ExpectedHashes, Keyring, MIN_PASSPHRASE, State, Subscriber, Transport, btf,
+    Btf, Client, DateRange, ExpectedHashes, Keyring, MIN_PASSPHRASE, OrderId, State, Subscriber, Transport,
+    btf,
 };
 use serde_json::{Value, json};
 
 use crate::args::{Cli, Command, Fetch, LetterOut};
 use crate::profile::Profile;
-use crate::{Ctx, Failure, Output, files};
+use crate::{Ctx, Failure, Output, exit, files};
 
 pub(crate) fn dispatch(cli: Cli, ctx: &mut Ctx) -> Result<Output, Failure> {
     let json = cli.json;
@@ -39,13 +41,17 @@ pub(crate) fn dispatch(cli: Cli, ctx: &mut Ctx) -> Result<Output, Failure> {
             keyring.save(&path, &passphrase)?;
             Ok(out)
         }
-        Command::Download { btf, fetch } => {
+        Command::Download { btf, fetch, unpack } => {
             let mut client = client(&keyring, ctx)?;
-            download(&mut client, Some(&btf), &fetch, json, ctx)
+            download(&mut client, Some(&btf), &fetch, unpack, json, ctx)
         }
         Command::Hac { fetch } => {
             let mut client = client(&keyring, ctx)?;
-            download(&mut client, None, &fetch, json, ctx)
+            download(&mut client, None, &fetch, false, json, ctx)
+        }
+        Command::Orders { file, order, from, to } => {
+            let range = from.zip(to).map(|(from, to)| DateRange::new(from, to)).transpose()?;
+            orders(&keyring, file.as_deref(), order.as_ref(), range, ctx)
         }
         Command::Upload { btf, file } => upload(&keyring, &btf, &file, ctx),
         Command::Rights => rights(&mut client(&keyring, ctx)?),
@@ -209,6 +215,7 @@ fn setup(
     }
     let _ = writeln!(text, "Letter   {}\n\nNext: {}", letter_path.display(), next_step(state));
     Ok(Output {
+        exit: exit::OK,
         text,
         json: json!({
             "keyring": path.display().to_string(),
@@ -239,10 +246,15 @@ fn letter_cmd(keyring: &Keyring, path: &Path, letter: &LetterOut, as_text: bool)
     let hashes = json!({ "A006": sig.to_string(), "X002": auth.to_string(), "E002": enc.to_string() });
     if as_text {
         let text = l.to_text(letter.lang.into());
-        return Ok(Output { json: json!({ "letter": null, "text": text, "hashes": hashes }), text });
+        return Ok(Output {
+            exit: exit::OK,
+            json: json!({ "letter": null, "text": text, "hashes": hashes }),
+            text,
+        });
     }
     let written = write_letter(keyring, path, letter)?;
     Ok(Output {
+        exit: exit::OK,
         text: format!("{}\n", written.display()),
         json: json!({ "letter": written.display().to_string(), "hashes": hashes }),
     })
@@ -266,6 +278,7 @@ fn status(keyring: &Keyring, path: &Path) -> Output {
         next_step(state),
     );
     Output {
+        exit: exit::OK,
         text,
         json: json!({
             "keyring": path.display().to_string(),
@@ -339,6 +352,7 @@ fn accept(
         );
     }
     Ok(Output {
+        exit: exit::OK,
         text,
         json: json!({
             "state": state_name(keyring.state()),
@@ -354,6 +368,7 @@ fn download(
     client: &mut Client<Conn>,
     btf: Option<&Btf>,
     fetch: &Fetch,
+    unpack: bool,
     json: bool,
     ctx: &mut Ctx,
 ) -> Result<Output, Failure> {
@@ -361,49 +376,63 @@ fn download(
         (Some(from), Some(to)) => Some(DateRange::new(from, to)?),
         _ => None,
     };
-    let (name, ext) = match btf {
-        Some(b) => {
-            let zip = b.get_container() == Some(btf::Container::Zip);
-            (b.message().name().to_owned(), if zip { "zip" } else { "xml" })
-        }
-        None => ("hac".to_owned(), "xml"),
-    };
+    let name = btf.map_or("hac", |b| b.message().name());
+    let container = btf.is_some_and(|b| b.get_container() == Some(btf::Container::Zip));
     let mut written = Vec::new();
     loop {
         let got = match (btf, range) {
             (Some(b), Some(r)) => client.download_range(b, r)?,
             (Some(b), None) => client.download(b)?,
-            (None, r) => client.hac(r)?,
+            (None, r) => client.download_hac(r)?,
         };
         let Some(d) = got else { break };
-        let base = files::base_name((ctx.now)(), &name);
-        let path = files::write_new(&fetch.dir, &base, ext, &d.data).map_err(|e| {
+        let mut inside = if unpack { d.files()? } else { Vec::new() };
+        inside.retain(|f| f.name.is_some());
+        // Not unpacked, not a container after all, or an empty one: stored as it came.
+        let items: Vec<(String, &[u8])> = if inside.is_empty() {
+            // Some banks send bare XML under a BTF that names a container.
+            let zip = container && !d.data.starts_with(b"<");
+            vec![(if zip { "zip" } else { "xml" }.to_owned(), &d.data)]
+        } else {
+            inside.iter().map(|f| (files::extension(f.name.as_deref()), &*f.data)).collect()
+        };
+        let base = files::base_name((ctx.now)(), name);
+        let paths = files::write_all(&fetch.dir, &base, &items).map_err(|e| {
             Failure::Other(format!(
                 "{}: {e}. Nothing was acknowledged: the bank keeps the file",
                 fetch.dir.display()
             ))
         })?;
-        let bytes = d.data.len();
         let acknowledged = !fetch.no_ack;
+        let mut lines = String::new();
+        for (n, (path, (_, data))) in paths.iter().zip(&items).enumerate() {
+            let entry = inside.get(n).and_then(|f| f.name.as_ref());
+            let mut file = json!({
+                "path": path.display().to_string(), "bytes": data.len(), "acknowledged": acknowledged,
+            });
+            let _ = write!(lines, "{}  {} bytes", path.display(), data.len());
+            if let Some(entry) = entry {
+                file["entry"] = json!(entry);
+                let _ = write!(lines, "  {}", clean(entry));
+            }
+            lines.push_str(if acknowledged { "\n" } else { ", not acknowledged\n" });
+            written.push(file);
+        }
+        drop(items);
+        drop(inside);
         if acknowledged && let Err(e) = d.acknowledge() {
-            let _ = writeln!(
-                ctx.err,
-                "note: {} is complete, but the receipt failed: the bank will offer the file again",
-                path.display()
-            );
+            for path in &paths {
+                let _ = writeln!(
+                    ctx.err,
+                    "note: {} is complete, but the receipt failed: the bank will offer the file again",
+                    path.display()
+                );
+            }
             return Err(e.into());
         }
-        written.push(
-            json!({ "path": path.display().to_string(), "bytes": bytes, "acknowledged": acknowledged }),
-        );
         if !json {
-            // One line per file as it lands, so a later failure does not hide it.
-            let _ = writeln!(
-                ctx.out,
-                "{}  {bytes} bytes{}",
-                path.display(),
-                if acknowledged { "" } else { ", not acknowledged" }
-            );
+            // As the files land, so a later failure does not hide them.
+            let _ = ctx.out.write_all(lines.as_bytes());
         }
         // Without a receipt the bank offers the same file again; a date range returns the
         // same data on every request.
@@ -412,7 +441,7 @@ fn download(
         }
     }
     let text = if written.is_empty() { "Nothing new.\n".to_owned() } else { String::new() };
-    Ok(Output { text, json: json!({ "files": written }) })
+    Ok(Output { exit: exit::OK, text, json: json!({ "files": written }) })
 }
 
 fn upload(keyring: &Keyring, btf: &Btf, file: &Path, ctx: &mut Ctx) -> Result<Output, Failure> {
@@ -422,8 +451,118 @@ fn upload(keyring: &Keyring, btf: &Btf, file: &Path, ctx: &mut Ctx) -> Result<Ou
     }
     let order_id = client(keyring, ctx)?.upload(btf, &data)?;
     Ok(Output {
+        exit: exit::OK,
         text: format!("The bank holds order {order_id}.\n"),
         json: json!({ "order_id": order_id.to_string(), "btf": btf.to_string(), "bytes": data.len() }),
+    })
+}
+
+/// How far back `ebics orders` looks; the Bundesbank keeps the protocol for ten business days.
+const ORDER_DAYS: u16 = 10;
+
+fn orders(
+    keyring: &Keyring,
+    file: Option<&Path>,
+    id: Option<&OrderId>,
+    range: Option<DateRange>,
+    ctx: &mut Ctx,
+) -> Result<Output, Failure> {
+    let content = file
+        .map(|f| std::fs::read(f).map_err(|e| Failure::Other(format!("{}: {e}", f.display()))))
+        .transpose()?;
+    let range = range.unwrap_or_else(|| DateRange::last_days(ORDER_DAYS));
+    let protocol = client(keyring, ctx)?.hac(range)?;
+    let (one, what) = match (&content, id) {
+        (Some(content), _) => (protocol.find(content), "this file"),
+        (None, Some(id)) => (protocol.order(id), "this order"),
+        (None, None) => {
+            let all = protocol.orders();
+            let mut text: String = all.iter().map(order_line).collect();
+            if all.is_empty() {
+                let _ = writeln!(text, "No orders from {} to {}.", range.start(), range.end());
+            }
+            let list: Vec<Value> = all.iter().map(order_json).collect();
+            return Ok(Output { exit: exit::OK, text, json: json!({ "orders": list }) });
+        }
+    };
+    let Some(order) = one else {
+        return Ok(Output {
+            exit: exit::OUTCOME_UNKNOWN,
+            text: format!(
+                "The protocol from {} to {} does not list {what}. That is no refusal: the bank may list it \
+                 later. Look again, or ask the bank, before you send it again.\n",
+                range.start(),
+                range.end()
+            ),
+            json: json!({ "orders": [] }),
+        });
+    };
+    Ok(Output {
+        exit: if order.status().is_held() { exit::OK } else { exit::REFUSED },
+        text: order_text(&order),
+        json: json!({ "orders": [order_json(&order)] }),
+    })
+}
+
+/// One order with every step and what to do.
+fn order_text(order: &Order<'_>) -> String {
+    let mut text = order_line(order);
+    for step in order.steps() {
+        let reason = step.reason().map(|r| {
+            let meaning = r.meaning().map(|m| format!(" {m}")).unwrap_or_default();
+            format!("  {}{meaning}", clean(r.code()))
+        });
+        let _ = writeln!(
+            text,
+            "  {}  {}{}",
+            step.at().map_or_else(|| "-".to_owned(), |t| t.to_string()),
+            clean(step.action().code()),
+            reason.unwrap_or_default(),
+        );
+    }
+    text.push_str(match order.status() {
+        Status::Rejected | Status::Cancelled => {
+            "The bank does not carry this order out: the file can be sent again.\n"
+        }
+        Status::Duplicate => "The bank already has a file with this content: do not send it again.\n",
+        _ => "The bank holds this order: do not send the file again.\n",
+    });
+    text
+}
+
+fn order_line(o: &Order<'_>) -> String {
+    format!(
+        "{}  {}  {:<19}  {}\n",
+        o.id(),
+        o.at().map_or_else(|| "-".to_owned(), |t| t.to_string()),
+        o.status(),
+        o.btf().map_or_else(|| "-".to_owned(), |b| b.to_string()),
+    )
+}
+
+fn order_json(o: &Order<'_>) -> Value {
+    let reason = |r: &ebics_kit::hac::Reason| json!({ "code": r.code(), "meaning": r.meaning() });
+    let steps: Vec<Value> = o
+        .steps()
+        .iter()
+        .map(|s| {
+            json!({
+                "at": s.at().map(|t| t.to_string()),
+                "action": s.action().code(),
+                "reason": s.reason().map(reason),
+                "user": s.user().map(|u| u.to_string()),
+                "info": s.info(),
+            })
+        })
+        .collect();
+    json!({
+        "order_id": o.id().to_string(),
+        "status": o.status().as_str(),
+        "held": o.status().is_held(),
+        "reason": o.reason().map(reason),
+        "btf": o.btf().map(|b| b.to_string()),
+        "at": o.at().map(|t| t.to_string()),
+        "steps": steps,
     })
 }
 
@@ -494,6 +633,7 @@ fn rights(client: &mut Client<Conn>) -> Result<Output, Failure> {
         })
         .collect();
     Ok(Output {
+        exit: exit::OK,
         text,
         json: json!({ "user_name": r.user_name, "accounts": accounts, "permissions": permissions }),
     })
@@ -513,7 +653,7 @@ fn btfs(client: &mut Client<Conn>) -> Result<Output, Failure> {
         }
     }
     let list: Vec<String> = offered.iter().map(ToString::to_string).collect();
-    Ok(Output { text, json: json!({ "btfs": list }) })
+    Ok(Output { exit: exit::OK, text, json: json!({ "btfs": list }) })
 }
 
 fn presets() -> Output {
@@ -523,7 +663,7 @@ fn presets() -> Output {
     }
     let list: Vec<Value> =
         btf::PRESETS.iter().map(|(n, b)| json!({ "name": n, "btf": b.to_string() })).collect();
-    Output { text, json: json!({ "presets": list }) }
+    Output { exit: exit::OK, text, json: json!({ "presets": list }) }
 }
 
 /// Asks the bank which EBICS versions it offers (HEV) before any key exists, so a wrong
@@ -589,6 +729,7 @@ fn change_keys(
         let _ = writeln!(text, "  {name:<22} {}", hashes[key].as_str().unwrap_or_default());
     }
     Ok(Output {
+        exit: exit::OK,
         text,
         json: json!({ "state": state_name(keyring.state()), "keys": hashes, "already_active": already }),
     })
@@ -627,6 +768,7 @@ fn suspend(
     keyring.save(path, passphrase)?;
     let order_id = sent?.to_string();
     Ok(Output {
+        exit: exit::OK,
         text: format!(
             "Suspended (order {order_id}). The bank refuses these keys from now on.\n\nNext: {}\n",
             next_step(State::Suspended)
@@ -659,6 +801,7 @@ fn change_passphrase(keyring: &Keyring, path: &Path, ctx: &mut Ctx) -> Result<Ou
     }
     keyring.save(path, &new)?;
     Ok(Output {
+        exit: exit::OK,
         text: format!("Passphrase changed for {}.\n", path.display()),
         json: json!({ "keyring": path.display().to_string() }),
     })
@@ -676,7 +819,7 @@ fn bank(keyring: &Keyring, ctx: &mut Ctx) -> Result<Output, Failure> {
         versions.iter().map(|v| json!({ "protocol": v.protocol, "version": v.version })).collect();
     let Ok(session) = keyring.session() else {
         text.push_str("Parameters (HPD) follow once onboarding is finished.\n");
-        return Ok(Output { text, json: json!({ "versions": versions, "params": null }) });
+        return Ok(Output { exit: exit::OK, text, json: json!({ "versions": versions, "params": null }) });
     };
     let params = Client::with_transport(session, t).hpd()?;
     let _ = writeln!(text, "Institute  {}", clean(&params.institute));
@@ -707,6 +850,7 @@ fn bank(keyring: &Keyring, ctx: &mut Ctx) -> Result<Output, Failure> {
         .map(|(u, t)| json!({ "url": u, "valid_from": t.map(|t| t.to_string()) }))
         .collect();
     Ok(Output {
+        exit: exit::OK,
         text,
         json: json!({
             "versions": versions,
@@ -726,8 +870,9 @@ fn bank(keyring: &Keyring, ctx: &mut Ctx) -> Result<Output, Failure> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
-    use super::clean;
+    use super::{clean, order_text};
 
     #[test]
     fn bank_text_cannot_steer_the_terminal() {
@@ -735,5 +880,20 @@ mod tests {
         let shown = clean("evil\r\u{1b}[2Jok\u{202E}txt");
         assert!(!shown.chars().any(|c| c.is_control() || c == '\u{202E}'), "{shown}");
         assert!(shown.contains("\\u{d}") && shown.contains("\\u{202e}"), "{shown}");
+    }
+
+    /// 004-settle-and-unpack/SR-009
+    #[test]
+    fn protocol_text_cannot_steer_the_terminal() {
+        let doc = "<Document xmlns=\"urn:iso:std:iso:20022:tech:xsd:pain.002.001.03\"><CstmrPmtStsRpt><GrpHdr>\
+            <CreDtTm>2026-12-22T10:00:00Z</CreDtTm></GrpHdr><OrgnlPmtInfAndSts><OrgnlPmtInfId>A&#x9b;2J\u{202e}\
+            </OrgnlPmtInfId><StsRsnInf><Orgtr><Id><OrgId><Othr><Id>A001</Id><SchmeNm><Prtry>OrderID</Prtry>\
+            </SchmeNm></Othr></OrgId></Id></Orgtr><Rsn><Cd>X&#x9b;31m</Cd></Rsn></StsRsnInf>\
+            </OrgnlPmtInfAndSts></CstmrPmtStsRpt></Document>";
+        let protocol =
+            ebics_kit::hac::Protocol::parse(doc.as_bytes(), &ebics_kit::Limits::default()).unwrap();
+        let text = order_text(&protocol.orders()[0]);
+        assert!(text.contains("\\u{9b}2J\\u{202e}") && text.contains("X\\u{9b}31m"), "{text}");
+        assert!(!text.chars().any(|c| (c.is_control() && c != '\n') || c == '\u{202e}'), "{text:?}");
     }
 }

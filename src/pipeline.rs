@@ -63,35 +63,57 @@ pub(crate) fn compress(data: &[u8]) -> Result<Vec<u8>, Error> {
     }
 }
 
-/// Inflates a zlib stream strictly: the Adler-32 checksum must match, the stream must end,
-/// nothing may follow it, and the output may not exceed `cap` bytes.
-pub(crate) fn decompress(data: &[u8], cap: usize) -> Result<Vec<u8>, Error> {
-    let mut d = Decompress::new(true);
-    let broken = || Error::integrity("zlib stream is broken or its checksum does not match");
-    let mut out: Vec<u8> =
-        Vec::with_capacity(data.len().saturating_mul(4).max(64).min(cap.saturating_add(1)));
+/// Why [`inflate`] refused a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Inflate {
+    Broken,
+    Truncated,
+    Trailing,
+    /// The output reached this many bytes, more than the cap.
+    TooLong(usize),
+}
+
+/// Inflates a zlib (`zlib`) or raw deflate stream strictly: it must end, nothing may follow
+/// it, a zlib checksum must match, and the output may not exceed `cap` bytes. `expect` sizes
+/// the first allocation, as far as the input can fill it.
+pub(crate) fn inflate(data: &[u8], zlib: bool, expect: usize, cap: usize) -> Result<Vec<u8>, Inflate> {
+    /// Deflate expands at most this much.
+    const MAX_RATIO: usize = 1032;
+    let mut d = Decompress::new(zlib);
+    let most = cap.saturating_add(1);
+    let first = expect.saturating_add(1).min(data.len().saturating_mul(MAX_RATIO)).max(64).min(most);
+    let mut out: Vec<u8> = Vec::with_capacity(first);
     loop {
         if out.len() == out.capacity() {
-            let grow = out.capacity().max(64).min(cap.saturating_add(1) - out.len());
+            let grow = out.capacity().max(64).min(most - out.len());
             out.reserve_exact(grow);
         }
         let before = (d.total_in(), d.total_out());
-        let consumed = usize::try_from(d.total_in()).map_err(|_| broken())?;
-        let status =
-            d.decompress_vec(&data[consumed..], &mut out, FlushDecompress::None).map_err(|_| broken())?;
+        let consumed = usize::try_from(d.total_in()).map_err(|_| Inflate::Broken)?;
+        let status = d
+            .decompress_vec(&data[consumed..], &mut out, FlushDecompress::None)
+            .map_err(|_| Inflate::Broken)?;
         if out.len() > cap {
-            return Err(Error::limit("max_order_data_bytes", cap, out.len()));
+            return Err(Inflate::TooLong(out.len()));
         }
         if status == Status::StreamEnd {
-            if usize::try_from(d.total_in()).ok() != Some(data.len()) {
-                return Err(Error::integrity("bytes follow the end of the zlib stream"));
-            }
-            return Ok(out);
+            let all = usize::try_from(d.total_in()).ok() == Some(data.len());
+            return if all { Ok(out) } else { Err(Inflate::Trailing) };
         }
         if (d.total_in(), d.total_out()) == before && out.len() < out.capacity() {
-            return Err(Error::integrity("the zlib stream is truncated"));
+            return Err(Inflate::Truncated);
         }
     }
+}
+
+/// Inflates order data: a whole zlib stream of at most `cap` bytes.
+pub(crate) fn decompress(data: &[u8], cap: usize) -> Result<Vec<u8>, Error> {
+    inflate(data, true, data.len().saturating_mul(4), cap).map_err(|e| match e {
+        Inflate::Broken => Error::integrity("zlib stream is broken or its checksum does not match"),
+        Inflate::Truncated => Error::integrity("the zlib stream is truncated"),
+        Inflate::Trailing => Error::integrity("bytes follow the end of the zlib stream"),
+        Inflate::TooLong(n) => Error::limit("max_order_data_bytes", cap, n),
+    })
 }
 
 /// The base64 of `data` in segments of `chars` characters (a multiple of four), the last

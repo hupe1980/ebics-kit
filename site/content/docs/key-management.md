@@ -2,6 +2,9 @@
 title = "Key changes and suspension"
 description = "Replace all three subscriber keys with HCS without a new letter, suspend compromised keys with SPR, and start over. Safe when the connection breaks."
 weight = 25
+
+[extra]
+seo_title = "EBICS key change (HCS) and suspension (SPR)"
 +++
 
 Keys do not last forever. Certificates expire, staff leave, a laptop goes missing.

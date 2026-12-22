@@ -4,6 +4,7 @@
 mod common;
 
 use common::{PASS, client, keys};
+use ebics_kit::hac::Status;
 use ebics_kit::testbank::{Fault, TestBank};
 use ebics_kit::{
     Client, Date, DateRange, ErrorKind, ExpectedHashes, Keyring, Lang, ReturnCode, State, SystemRng, btf,
@@ -127,9 +128,122 @@ fn download_range_and_hac() {
     let d = client.download_range(&btf::de::CAMT_053, DateRange::day(day)).unwrap().unwrap();
     d.acknowledge().unwrap();
     client.upload(&btf::de::SCT, b"<pain/>").unwrap();
-    let hac = client.hac(None).unwrap().unwrap();
-    assert!(String::from_utf8_lossy(&hac.data).contains("ACCP"));
+    let hac = client.download_hac(None).unwrap().unwrap();
+    assert!(String::from_utf8_lossy(&hac.data).contains("ORDER_HAC_FINAL_POS"));
     hac.acknowledge().unwrap();
+    assert!(client.download_hac(None).unwrap().is_none(), "acknowledged");
+}
+
+// ---- The customer protocol and unknown outcomes ------------------------------------
+
+/// 004-settle-and-unpack/SR-002, 004-settle-and-unpack/SR-003 and
+/// 004-settle-and-unpack/SR-011
+#[test]
+fn the_customer_protocol_says_where_each_order_stands() {
+    let (bank, mut client) = client();
+    let days = DateRange::last_days(1);
+    assert!(client.hac(days).unwrap().is_empty());
+    for (status, reason) in [
+        (Status::Pending, "TS01"),
+        (Status::AwaitingSignatures, "DS06"),
+        (Status::Accepted, "DS01"),
+        (Status::Rejected, "DS0B"),
+        (Status::Cancelled, "DS02"),
+        (Status::Duplicate, "AM05"),
+    ] {
+        let file = format!("<pain>{status}</pain>");
+        let id = client.upload(&btf::de::SCT, file.as_bytes()).unwrap();
+        assert!(bank.set_status(id.as_str(), status));
+        let protocol = client.hac(days).unwrap();
+        let order = protocol.order(&id).unwrap();
+        assert_eq!((order.status(), order.reason().unwrap().code()), (status, reason));
+        assert_eq!(order.btf().unwrap().to_string(), btf::de::SCT.to_string());
+        assert_eq!(order.steps()[0].user().unwrap().as_str(), "USER1");
+        assert_eq!(protocol.find(file.as_bytes()).unwrap().id(), &id);
+    }
+    assert!(!bank.set_status("ZZZZ", Status::Pending));
+    let protocol = client.hac(days).unwrap();
+    assert_eq!(protocol.orders().len(), 6);
+    assert!(protocol.find(b"never sent").is_none());
+    // Reading a period leaves the unread protocol alone.
+    assert!(client.download_hac(None).unwrap().is_some());
+    let old = DateRange::day(Date::new(2020, 1, 1).unwrap());
+    assert!(client.hac(old).unwrap().is_empty());
+}
+
+/// 004-settle-and-unpack/SR-001: an upload that breaks off is unknown from the last
+/// segment on, and only then; the customer protocol settles it.
+#[test]
+fn an_upload_that_breaks_off_is_unknown_only_after_the_last_segment() {
+    let data = common::noise(1_600_000); // three segments
+    for lost in [Fault::AnswerLost, Fault::ConnectionLost, Fault::Http(502)] {
+        for at in 0..4 {
+            let (bank, mut client) = client();
+            bank.inject_after(at, lost.clone());
+            let e = client.upload(&btf::de::SCT, &data).unwrap_err();
+            assert_eq!(e.outcome_unknown(), at == 3, "{lost:?} at request {at}: {e}");
+            assert!(!(e.outcome_unknown() && e.is_retryable()), "{e}");
+            let arrived = bank.uploads().len() == 1;
+            assert!(!arrived || e.outcome_unknown(), "the bank has it and the caller is not told");
+            let protocol = client.hac(DateRange::last_days(1)).unwrap();
+            assert_eq!(protocol.find(&data).is_some_and(|o| o.status().is_held()), arrived);
+            if arrived {
+                assert!(protocol.order(e.order_id().unwrap()).is_some());
+            }
+        }
+    }
+}
+
+/// 004-settle-and-unpack/SR-001: which answers to the last segment settle the order.
+#[test]
+fn a_code_about_the_transaction_does_not_settle_the_order() {
+    let send = |at, fault| {
+        let (bank, mut client) = client();
+        bank.inject_after(at, fault);
+        client.upload(&btf::de::SCT, b"<pain/>").unwrap_err()
+    };
+    for code in [61_099, 61_101, 91_101, 91_102] {
+        let code = ReturnCode::technical(code);
+        let e = send(1, Fault::Technical(code));
+        assert!(e.outcome_unknown() && !e.is_retryable(), "{e}");
+        assert_eq!(e.return_code(), Some(code));
+        assert!(!send(0, Fault::Technical(code)).outcome_unknown(), "nothing was sent yet");
+    }
+    let exists = ReturnCode::ORDERID_ALREADY_EXISTS;
+    for at in [0, 1] {
+        let e = send(at, Fault::Business(exists));
+        assert!(e.outcome_unknown() && !e.is_retryable(), "an earlier attempt arrived: {e}");
+    }
+    let e = send(1, Fault::Business(ReturnCode::AMOUNT_CHECK_FAILED));
+    assert!(!e.outcome_unknown(), "{e}");
+}
+
+// ---- ZIP containers ----------------------------------------------------------------
+
+#[test]
+fn a_container_is_unpacked_and_a_broken_one_stays_available() {
+    let (bank, mut client) = client();
+    let zip = ebics_kit::testbank::zip(&[("a.xml", b"<a/>"), ("b.xml", b"<b/>")]);
+    bank.add_download(&btf::de::CAMT_053, zip.clone());
+    bank.add_download(&btf::de::CAMT_053, b"<bare/>".to_vec());
+    bank.add_download(&btf::de::CAMT_053, zip[..zip.len() - 1].to_vec());
+
+    let d = client.download(&btf::de::CAMT_053).unwrap().unwrap();
+    let files = d.files().unwrap();
+    assert_eq!(files.iter().map(|f| &*f.data).collect::<Vec<_>>(), [b"<a/>", b"<b/>"]);
+    drop(files);
+    d.acknowledge().unwrap();
+
+    let d = client.download(&btf::de::CAMT_053).unwrap().unwrap();
+    assert_eq!((d.files().unwrap().len(), &d.files().unwrap()[0].name), (1, &None));
+    d.acknowledge().unwrap();
+
+    let d = client.download(&btf::de::CAMT_053).unwrap().unwrap();
+    let e = d.files().unwrap_err();
+    assert!(matches!(e.kind(), ErrorKind::Container { .. }) && !e.is_retryable(), "{e}");
+    assert_eq!(d.data, zip[..zip.len() - 1]);
+    d.reject().unwrap();
+    assert_eq!(bank.pending_downloads(), 1);
 }
 
 #[test]
@@ -182,7 +296,7 @@ fn upload_failing_after_the_first_transfer_has_an_unknown_outcome() {
     assert!(e.outcome_unknown(), "{e}");
     assert!(!e.is_retryable());
     assert!(e.order_id().is_some(), "{e}");
-    assert!(e.to_string().contains("check HAC"), "{e}");
+    assert!(e.to_string().contains("Client::hac"), "{e}");
     assert_eq!(bank.uploads().len(), 1, "the bank does hold it");
 }
 
