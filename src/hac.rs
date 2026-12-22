@@ -734,6 +734,8 @@ mod tests {
             let p = parse(&[other.clone(), up("A001", "TS01"), up("A002", "AM05"), up("A003", "TA01")]);
             assert_eq!(p.find(b"file").unwrap().id().as_str(), "A001", "the held one wins");
             assert!(p.find(b"file ").is_none());
+            let same_id = p.order(&OrderId::new("B001").unwrap()).unwrap();
+            assert!(same_id.digest().is_some_and(|d| d != hash), "an ID that came round again shows");
             let p = parse(&[up("A003", "TA01"), up("A002", "AM05"), other]);
             assert_eq!(p.find(b"file").unwrap().status(), Status::Duplicate);
         }
