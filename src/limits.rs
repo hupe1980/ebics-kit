@@ -22,9 +22,14 @@ pub struct Limits {
     pub max_segments: u32,
     /// The size of downloaded order data after decompression. Default 256 MiB.
     pub max_order_data_bytes: usize,
+    /// The number of files in one ZIP container, directories included. Default 1000.
+    pub max_files: usize,
+    /// The size of all files of one ZIP container together after unpacking. Default 256 MiB.
+    pub max_unpacked_bytes: usize,
     /// The depth of the XML element tree. Default 32.
     pub max_xml_depth: usize,
-    /// The number of XML elements in one document. Default 100 000.
+    /// The number of XML elements in one document; in the customer protocol (HAC), in one
+    /// step. Default 100 000.
     pub max_xml_elements: usize,
     /// The number of attributes on one element. Default 32.
     pub max_xml_attributes: usize,
@@ -38,6 +43,8 @@ impl Default for Limits {
             max_response_bytes: 4 << 20,
             max_segments: 1024,
             max_order_data_bytes: 256 << 20,
+            max_files: 1000,
+            max_unpacked_bytes: 256 << 20,
             max_xml_depth: 32,
             max_xml_elements: 100_000,
             max_xml_attributes: 32,

@@ -15,6 +15,10 @@ q = "Does ebics-kit create pain.001 or parse camt.053?"
 a = "No. It moves the files: signed, encrypted, verified and acknowledged. Building payment files and reading statements is left to an ISO 20022 library of your choice."
 
 [[extra.faq]]
+q = "What if the connection breaks during a payment upload?"
+a = "ebics-kit never sends it again by itself. It reports whether the bank may hold the order. If so, the customer protocol (HAC) settles it: ebics-kit finds the order by its ID or by the SHA-256 of the file and says whether it was accepted, waits for signatures, or was rejected."
+
+[[extra.faq]]
 q = "Can I use it from async code?"
 a = "Yes. The core is sans-I/O: it builds request bytes and reads response bytes, so any HTTP client on any executor can drive it. The blocking Client is one such driver."
 

@@ -1,6 +1,6 @@
 //! Independent evidence (SC-003): `xmllint` checks our C14N, `xmlsec1` verifies our X002
 //! signature over several signed elements, `openssl` checks X002, A006, E002 and the
-//! letter hash. A test whose tool is missing is skipped locally and fails in
+//! letter hash, Info-ZIP writes archives for our reader. A test whose tool is missing is skipped locally and fails in
 //! CI (`CI` set).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -294,4 +294,46 @@ fn x002_signature_verifies_with_xmlsec1() {
     let bad = verify(&tampered);
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("REFERENCE"));
+}
+
+/// 004-settle-and-unpack/SR-007: archives another tool wrote, including one written as a
+/// stream, where the sizes follow the data and only the central directory has them.
+#[test]
+fn unpack_reads_what_info_zip_writes() {
+    if !have("zip") {
+        return;
+    }
+    let long = "<Ntry/>".repeat(20_000);
+    tmp("one.xml", long.as_bytes());
+    tmp("two.xml", b"x");
+    let dir = std::env::temp_dir().join(format!("ebics-kit-oracle-{}", std::process::id()));
+    let zip = |args: &[&str]| {
+        let out = Command::new("zip").args(args).current_dir(&dir).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let names = ["one.xml", "two.xml"];
+    zip(&["-q", "plain.zip", names[0], names[1]]);
+    zip(&["-q", "-0", "stored.zip", names[0], names[1]]);
+    zip(&["-q", "-z", "comment.zip", names[0], names[1]]);
+    let streamed = zip(&["-q", "-", names[0], names[1]]);
+    let mut archives: Vec<Vec<u8>> = vec![streamed];
+    for f in ["plain.zip", "stored.zip", "comment.zip"] {
+        archives.push(std::fs::read(dir.join(f)).unwrap());
+    }
+    for (n, a) in archives.iter().enumerate() {
+        let files = crate::unpack(a, &Limits::default()).unwrap_or_else(|e| panic!("archive {n}: {e}"));
+        let got: Vec<_> = files.iter().map(|f| (f.name.as_deref().unwrap(), &*f.data)).collect();
+        assert_eq!(got, [("one.xml", long.as_bytes()), ("two.xml", b"x")], "archive {n}");
+    }
+}
+
+/// The other direction: the test bank's archives pass Info-ZIP's own check.
+#[test]
+fn info_zip_accepts_the_test_banks_archives() {
+    if !have("zip") {
+        return;
+    }
+    let ours = crate::testbank::zip(&[("a.xml", b"<a/>"), ("empty", b"")]);
+    run("zip", &["-q", "-T", &tmp("ours.zip", &ours)], b"");
 }

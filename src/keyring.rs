@@ -630,6 +630,11 @@ impl Keyring {
             if doc.name != "Keyring" || doc.get_attr("version") != Some("1") {
                 return Err(format("unknown contents version"));
             }
+            known(&doc).map_err(|what| {
+                format(&format!(
+                    "it holds {what}, which this version does not know; a newer one wrote it. Saving would lose it"
+                ))
+            })?;
             let child = |name: &str| doc.elements().find(|e| e.name == name);
             let attr = |e: &Element, a: &str| {
                 e.get_attr(a).map(str::to_owned).ok_or_else(|| format("missing field"))
@@ -645,8 +650,11 @@ impl Keyring {
                 let k = parent
                     .elements()
                     .find(|e| e.name == "Key" && e.get_attr("use") == Some(use_))
-                    .ok_or_else(|| format("missing key"))?;
-                let der = Zeroizing::new(unb64(k.get_attr("pkcs8").unwrap_or(""))?);
+                    .ok_or_else(|| format(&format!("the {use_} key is missing")))?;
+                let der = k.get_attr("pkcs8").filter(|d| !d.is_empty());
+                let der =
+                    der.ok_or_else(|| format(&format!("the {use_} private key is not in this file")))?;
+                let der = Zeroizing::new(unb64(der)?);
                 let cert = Certificate::from_der(unb64(k.get_attr("certificate").unwrap_or(""))?)?;
                 Ok((der, cert))
             };
@@ -723,6 +731,36 @@ fn derive(passphrase: &str, salt: &[u8], iterations: u32) -> Result<LessSafeKey,
     Ok(LessSafeKey::new(unbound))
 }
 
+/// Refuses what a newer version may have added, by its name: reading past it would drop it
+/// at the next save.
+fn known(e: &Element) -> Result<(), String> {
+    let (attributes, children): (&[&str], &[&str]) = match e.name.as_str() {
+        "Keyring" => (
+            &["version", "created"],
+            &["Subscriber", "Key", "Ini", "Hia", "Offered", "Bank", "Pending", "Suspended"],
+        ),
+        "Subscriber" => (&["url", "host", "partner", "user"], &[]),
+        "Key" => (&["use", "pkcs8", "certificate"], &[]),
+        "Ini" | "Hia" => (&["orderId"], &[]),
+        "Offered" | "Bank" => (&["authentication", "encryption"], &[]),
+        "Pending" => (&["attempted"], &["Key"]),
+        _ => (&[], &[]),
+    };
+    if let Some(a) = e.attrs.iter().find(|a| !attributes.contains(&a.name.as_str())) {
+        return Err(format!("`{}` in `{}`", a.name, e.name));
+    }
+    if e.name == "Key" && !matches!(e.get_attr("use"), Some("A006" | "X002" | "E002")) {
+        return Err(format!("a key for `{}`", e.get_attr("use").unwrap_or("")));
+    }
+    e.elements().try_for_each(|c| {
+        if children.contains(&c.name.as_str()) {
+            known(c)
+        } else {
+            Err(format!("`{}` in `{}`", c.name, e.name))
+        }
+    })
+}
+
 /// Overwrites every string in the tree (best effort for private keys in memory).
 fn wipe(e: &mut Element) {
     for a in &mut e.attrs {
@@ -773,5 +811,32 @@ impl fmt::Debug for Keyring {
             .field("state", &self.state())
             .field("keys", &self.keys)
             .finish()
+    }
+}
+
+#[cfg(all(test, feature = "testbank"))]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// 004-settle-and-unpack/SR-012: a file from a newer version is refused by name, never
+    /// read past and rewritten.
+    #[test]
+    fn contents_this_version_does_not_know_are_refused() {
+        let keyring = crate::testbank::TestBank::new().onboard("P1", "U1").unwrap();
+        let plain = String::from_utf8(keyring.plaintext().unwrap().to_vec()).unwrap();
+        assert!(Keyring::from_plaintext(plain.as_bytes()).is_ok());
+        let pkcs8 = plain.split(" pkcs8=\"").nth(1).unwrap().split('"').next().unwrap();
+        for (from, to, want) in [
+            ("<Subscriber ", "<Hsm/><Subscriber ", "`Hsm` in `Keyring`"),
+            ("<Subscriber ", "<Subscriber pin=\"1\" ", "`pin` in `Subscriber`"),
+            ("<Bank ", "<Bank next=\"x\" ", "`next` in `Bank`"),
+            ("use=\"A006\"", "use=\"A007\"", "a key for `A007`"),
+            (&format!(" pkcs8=\"{pkcs8}\""), "", "the A006 private key is not in this file"),
+        ] {
+            assert!(plain.contains(from), "{from}");
+            let e = Keyring::from_plaintext(plain.replacen(from, to, 1).as_bytes()).unwrap_err().to_string();
+            assert!(e.contains(want) && !e.contains(pkcs8), "{want}: {e}");
+        }
     }
 }

@@ -54,7 +54,7 @@
     <h2 id="why">Built for money that must not get lost</h2>
     <div class="grid grid-3">
       <div class="card"><h3>Verify, then read</h3><p>A response is used only after the bank's X002 signature over the exact signed elements checked out. Fields come from signed elements only.</p></div>
-      <div class="card"><h3>Three outcomes, kept apart</h3><p>Sent, refused, or unknown. An upload whose answer got lost is never resent blindly; a key change asks the bank before it tries again.</p></div>
+      <div class="card"><h3>Three outcomes, kept apart</h3><p>Sent, refused, or unknown. After a lost answer the customer protocol tells whether the bank has the file, so no payment goes out twice.</p></div>
       <div class="card"><h3>Nothing acknowledged by itself</h3><p>Statements stay at the bank until you stored them and said so. Crash in between, and the same data comes again.</p></div>
       <div class="card"><h3>Sans-I/O core</h3><p>Requests in, responses out: no sockets, no clock, no global state. Drive it from any async runtime or the blocking client.</p></div>
       <div class="card"><h3>One crypto stack</h3><p>aws-lc-rs for A006, X002, E002 and TLS. No OpenSSL, no <code>unsafe</code>, every parser of bank bytes fuzzed.</p></div>
@@ -65,7 +65,7 @@
   <section class="split" aria-label="Examples">
     <div>
       <h2 id="download">Download statements</h2>
-      <p>Verified, decrypted and inflated; acknowledged only when you say so.</p>
+      <p>Verified, decrypted and unpacked; acknowledged only when you say so.</p>
 {{ load_data(path="includes/snippet-download.md", format="plain") | markdown | safe }}
     </div>
     <div>
@@ -87,7 +87,7 @@
       <a class="card card-link" href="{{ get_url(path='@/docs/ebics.md') }}"><h3>How EBICS works</h3><p>Partner, user and host IDs, the three keys, the letter, BTFs and transactions in ten minutes.</p></a>
       <a class="card card-link" href="{{ get_url(path='@/docs/onboarding.md') }}"><h3>Onboarding</h3><p>Keys, INI and HIA, the letter, the bank's keys and the hash check. Resumable at every step.</p></a>
       <a class="card card-link" href="{{ get_url(path='@/docs/key-management.md') }}"><h3>Key changes</h3><p>New keys without a new letter, suspension when keys are compromised, safe when the answer is lost.</p></a>
-      <a class="card card-link" href="{{ get_url(path='@/docs/transfers.md') }}"><h3>Uploads and downloads</h3><p>BTF presets, receipts, date ranges, the customer protocol and what the bank permits.</p></a>
+      <a class="card card-link" href="{{ get_url(path='@/docs/transfers.md') }}"><h3>Uploads and downloads</h3><p>BTF presets, receipts, ZIP containers, order status and what the bank permits.</p></a>
       <a class="card card-link" href="{{ get_url(path='@/docs/cli.md') }}"><h3>The ebics command</h3><p>Onboarding, statements and payment files from the shell and cron.</p></a>
       <a class="card card-link" href="{{ get_url(path='@/docs/errors.md') }}"><h3>Errors</h3><p>One line with the return code, the phase, the order ID and the next step.</p></a>
       <a class="card card-link" href="{{ get_url(path='@/docs/sans-io.md') }}"><h3>Sans-I/O and async</h3><p>Drive every exchange from your own HTTP client.</p></a>

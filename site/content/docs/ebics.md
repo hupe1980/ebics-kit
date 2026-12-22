@@ -2,6 +2,9 @@
 title = "How EBICS works"
 description = "EBICS in ten minutes: subscribers, partner and host IDs, the three keys, the initialisation letter, BTFs, transactions, receipts and return codes."
 weight = 15
+
+[extra]
+seo_title = "How EBICS works: keys, letter, BTF, order types, HAC"
 +++
 
 EBICS (Electronic Banking Internet Communication Standard) is how companies in Germany,

@@ -73,7 +73,8 @@ async fn pay(http: &reqwest::Client, session: &Session, pain001: &[u8]) -> Resul
                 return Ok(());
             }
             // `outcome_unknown()` says whether the bank may hold the order anyway:
-            // check HAC before sending the file again.
+            // look it up in the customer protocol (`core::download::Order::hac`, then
+            // `hac::Protocol::parse`) before sending the file again.
             Err(e) => return Err(e),
         }
     }

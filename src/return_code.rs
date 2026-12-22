@@ -180,6 +180,13 @@ impl ReturnCode {
         matches!(self.code / 10_000, 1 | 3)
     }
 
+    /// Whether the code, as the answer to the last segment, says that the bank did not take
+    /// the order. These four are about the transaction or the bank itself, and the bank may
+    /// have taken the order before it sent them.
+    pub(crate) const fn settles_an_order(&self) -> bool {
+        !matches!(self.code, 61_099 | 61_101 | 91_101 | 91_102)
+    }
+
     fn entry(&self) -> Option<&'static Entry> {
         TABLE
             .iter()
@@ -220,6 +227,9 @@ impl ReturnCode {
             (90005, _) => "nothing to download; this is not an error",
             (91301, _) => {
                 "the bank could not verify the order signature; check that the signature key (A006) was sent with INI and activated"
+            }
+            (91115, _) => {
+                "the bank already received an order with this ID or this content; an earlier attempt may have arrived"
             }
             (91011, _) => "the host ID is wrong; take it from the bank's EBICS access letter",
             _ => return None,

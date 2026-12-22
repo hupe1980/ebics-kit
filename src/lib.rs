@@ -6,6 +6,7 @@
 mod auth;
 pub mod btf;
 mod client;
+mod container;
 pub mod core;
 mod crypto;
 mod date;
@@ -13,6 +14,7 @@ mod error;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzzing;
+pub mod hac;
 mod ids;
 mod keyring;
 mod keys;
@@ -32,6 +34,7 @@ mod xml;
 
 pub use btf::Btf;
 pub use client::{BankParams, Client, Downloaded, Response, Transport, TransportError, hev};
+pub use container::{File, unpack};
 pub use crypto::{Rng, SystemRng};
 pub use date::{Date, DateRange, Timestamp};
 pub use error::{Error, ErrorKind, InvalidInput, KeyringError, Phase, Verification};

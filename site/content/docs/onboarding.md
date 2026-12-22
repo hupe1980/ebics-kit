@@ -2,6 +2,9 @@
 title = "Onboarding"
 description = "Keys, INI and HIA, the initialisation letter, the bank's keys and the hash check, resumable at every step."
 weight = 20
+
+[extra]
+seo_title = "EBICS onboarding: INI, HIA, letter and HPB"
 +++
 
 ## The steps

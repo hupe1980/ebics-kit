@@ -18,7 +18,7 @@
 //! ```
 
 use ebics_kit::testbank::TestBank;
-use ebics_kit::{Client, btf};
+use ebics_kit::{Client, DateRange, btf};
 
 fn main() -> Result<(), ebics_kit::Error> {
     // The test bank plays the bank, and onboarding (INI, HIA, letter, HPB) is done.
@@ -41,9 +41,8 @@ fn main() -> Result<(), ebics_kit::Error> {
     // What the bank allows this subscriber, and what it did with recent orders.
     let rights = client.refresh_rights()?;
     println!("{} permissions, {} accounts", rights.permissions.len(), rights.accounts.len());
-    if let Some(protocol) = client.hac(None)? {
-        println!("customer protocol (HAC): {} bytes", protocol.data.len());
-        protocol.acknowledge()?;
+    for order in client.hac(DateRange::last_days(3))?.orders() {
+        println!("order {}: {}", order.id(), order.status());
     }
     Ok(())
 }

@@ -181,6 +181,17 @@ impl DateRange {
         }
     }
 
+    /// The last `days` days and today, for example to look an upload up in the customer
+    /// protocol ([`Client::hac`](crate::Client::hac)). Days are counted in UTC by the system
+    /// clock; around midnight the bank may already be a day ahead.
+    #[must_use]
+    pub fn last_days(days: u16) -> Self {
+        const EPOCH: Date = Date { year: 1970, month: 1, day: 1 };
+        let end = Timestamp::now().date().unwrap_or(EPOCH);
+        let start = Date::from_days_since_epoch(end.days_since_epoch() - i64::from(days)).unwrap_or(end);
+        Self { start, end }
+    }
+
     /// A single day.
     #[must_use]
     pub const fn day(date: Date) -> Self {

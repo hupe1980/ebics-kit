@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0 (2026-12-23)
+
+**Update if you retry uploads**: 0.1 called an order refused, or even retryable, for some
+answers after which the bank may hold it.
+
+- **Upload outcomes** are exact. `outcome_unknown` now covers `061099`, `061101`, `091101`
+  and `091102` as the answer to the last segment, and `091115` (the bank already has this
+  content). An upload that breaks off before its last segment is no longer unknown: the
+  bank does not hold it.
+- **Customer protocol**: `Client::hac(range)` returns `hac::Protocol`, where each order
+  stands, found by order ID or by the uploaded file. `DateRange::last_days`.
+- **ZIP containers**: `Downloaded::files` and `unpack`, bounded by `Limits::max_files` and
+  `Limits::max_unpacked_bytes`.
+- **Command**: `ebics orders [FILE]` (exit code 5: the bank does not carry the order out);
+  `ebics download --unpack`; a bare XML file under a ZIP BTF is stored as `.xml`.
+- **Keyring**: contents this version does not know are refused by name, not dropped at the
+  next save.
+- **Memory**: a large upload needs about a fifth less.
+- **Test bank**: HAC as the specification defines it, with date ranges; `set_status`,
+  `testbank::zip`.
+- **Breaking**: `Client::hac` is typed, `Client::download_hac` returns the file; `Limits`
+  has two new fields.
+- **Dependencies**: RUSTSEC-2026-0649, -0650, -0659 (`serde_json`, used by the command).
+
 ## 0.1.1 (2026-12-05)
 
 - **The `ebics` command**, behind the feature `cli`: onboarding, downloads, uploads, the

@@ -11,7 +11,7 @@ statements. A sans-I/O core with a blocking client on top.**
 
 > 🧪 **Experimental.** Every exchange is tested end to end against an in-process bank,
 > and the cryptography is checked against xmllint, xmlsec1 and OpenSSL. It has not yet talked to
-> a production bank. The API may change before 1.0.
+> a production bank. The API is settled: a breaking change needs a new 0.x version.
 
 EBICS is the channel German, Austrian, Swiss and French companies use to send SEPA
 payment files (pain.001, pain.008) to their bank and fetch account statements (camt.052,
@@ -25,8 +25,12 @@ fn main() -> Result<(), ebics_kit::Error> {
     let mut bank = Client::new(keyring.session()?)?;
 
     // Statements: store first, then acknowledge. Unacknowledged data stays at the bank.
+    let mut n = 0;
     while let Some(statement) = bank.download(&btf::de::CAMT_053)? {
-        std::fs::write("camt053.zip", &statement.data).expect("disk");
+        for file in statement.files()? {
+            n += 1;
+            std::fs::write(format!("camt053-{n}.xml"), &file.data).expect("disk");
+        }
         statement.acknowledge()?;
     }
 
@@ -47,8 +51,9 @@ No Rust at hand? The [`ebics` command](https://hupe1980.github.io/ebics-kit/docs
 $ brew install hupe1980/tap/ebics      # or: cargo install ebics-kit --features cli
 $ ebics setup --url https://ebics.bank.example/ebicsweb --host BANKHOST --partner P1 --user U1
 $ ebics accept
-$ ebics download camt.053 --dir statements
+$ ebics download camt.053 --unpack --dir statements
 $ ebics upload sct pain001.xml
+$ ebics orders pain001.xml      # does the bank hold it?
 $ ebics change-keys             # a year later: new keys, no letter
 ```
 
@@ -57,10 +62,10 @@ $ ebics change-keys             # a year later: new keys, no letter
 | | |
 |---|---|
 | **Onboarding** | RSA 3072 keys with self-signed certificates; INI, HIA, HPB; the initialisation letter (text and HTML, German and English); bank keys accepted only after a hash check. Every step is idempotent and survives a restart. |
-| **Uploads** (BTU) | A006 signature, E002 encryption, 1 MB segments. Three outcomes: the bank holds the order, it refused it, or nobody knows (`Error::outcome_unknown`: check HAC, never resend blindly). |
-| **Downloads** (BTD) | Every segment verified, then decrypted and inflated with strict checks. `acknowledge` or `reject`; nothing is acknowledged by itself. Date ranges. |
+| **Uploads** (BTU) | A006 signature, E002 encryption, 1 MB segments. Three outcomes: the bank holds the order, it refused it, or nobody knows (`Error::outcome_unknown`). `client.hac(range)?.find(&file)` then tells whether the bank has it. |
+| **Downloads** (BTD) | Every segment verified, then decrypted and inflated with strict checks. `acknowledge` or `reject`; nothing is acknowledged by itself. Date ranges. `files` unpacks ZIP containers within limits. |
 | **Key changes** | HCS replaces all three keys without a new letter; SPR suspends compromised keys. A lost answer never locks you out: the keyring asks the bank which keys it holds before sending again. |
-| **Customer protocol and info** | HAC, HTD, HKD, HAA, HPD, HEV (also before onboarding: `ebics_kit::hev`). `refresh_rights` makes an order the bank does not permit fail before anything is sent. |
+| **Customer protocol and info** | HAC, typed: accepted, waiting for signatures, rejected, cancelled, by order ID or by file. HTD, HKD, HAA, HPD, HEV (also before onboarding: `ebics_kit::hev`). `refresh_rights` makes an order the bank does not permit fail before anything is sent. |
 | **BTF presets** | `btf::de` (SCT, SCT Inst, SDD Core, SDD B2B, camt.052/053/054, pain.002) and `btf::ch`; by name with `btf::preset("camt.053")` (also old order types such as `C53`); `"EOP/DE/-/ZIP/camt.053".parse::<Btf>()`. |
 | **Keyring** | One file: AES-256-GCM over everything, PBKDF2-HMAC-SHA256 with 600 000 rounds, written atomically with mode 0600. |
 | **Errors** | One line saying what happened and what to do, with the return code's name, the phase and the order ID. Bank text is escaped. |
@@ -77,7 +82,7 @@ $ ebics change-keys             # a year later: new keys, no letter
 - **One crypto stack.** [aws-lc-rs](https://github.com/aws/aws-lc-rs) for EBICS and, via
   rustls, for TLS. No OpenSSL, no `ring`. HTTPS only, the platform's certificate store,
   no redirects.
-- **Bounded.** Every response, segment count, XML depth and inflated size has a limit
+- **Bounded.** Every response, segment count, XML depth, inflated size and archive has a limit
   (`Limits`); every parser of bank bytes is fuzzed.
 
 ## Features
@@ -97,7 +102,7 @@ Rust 1.88 or newer.
 
 EBICS 3.0.2 (H005) only: every bank that offers EBICS offers 3.0, and Switzerland ended
 2.5 in November 2026. Not included: distributed signatures (VEU), the bank side, and
-reading or writing the ISO 20022 files themselves.
+reading or writing payment files and statements (ISO 20022).
 
 ## License
 

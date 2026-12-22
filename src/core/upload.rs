@@ -13,6 +13,7 @@ use crate::ids::{OrderId, TransactionId};
 use crate::keys::Keys;
 use crate::message::{self, keymgmt, mutable, order};
 use crate::pipeline::{SEGMENT_CHARS, b64, compress, segments};
+use crate::return_code::ReturnCode;
 use crate::session::Session;
 use crate::xml::Element;
 
@@ -135,11 +136,12 @@ fn start(
 }
 
 impl Upload {
-    /// Whether the bank may hold the order if the exchange breaks off now: true once a
-    /// segment was handed out for sending.
+    /// Whether the bank may hold the order if the exchange breaks off now: true once the
+    /// last segment was handed out for sending. The bank takes an order only when it is
+    /// complete (EBICS 3.0.2 §5.5.1.2.2, V).
     #[must_use]
     pub fn outcome_unknown(&self) -> bool {
-        self.sent > 0 || self.at_init
+        self.at_init || (self.sent > 0 && self.sent == self.segments.len())
     }
 
     /// The order ID, once the bank assigned one.
@@ -161,8 +163,8 @@ impl Upload {
     /// Reads the bank's answer.
     ///
     /// # Errors
-    /// The bank's refusal (the order does not exist), or a verification failure: then
-    /// [`Error::outcome_unknown`] tells whether the bank may hold the order.
+    /// The bank's refusal or a verification failure. [`Error::outcome_unknown`] tells whether
+    /// the bank may hold the order.
     pub fn on_response(mut self, session: &Session, response: &[u8]) -> Result<Next, Error> {
         let phase = self.phase();
         let unknown = self.outcome_unknown();
@@ -179,9 +181,14 @@ impl Upload {
         if r.order_id.is_some() {
             self.order_id.clone_from(&r.order_id);
         }
-        // An explicit refusal means the bank does not hold the order.
-        r.check_technical().map_err(|e| ctx(e.with_order_id(self.order_id.clone()), false))?;
-        r.check_business().map_err(|e| ctx(e.with_order_id(self.order_id.clone()), false))?;
+        // A refusal means the bank does not hold the order, unless the code says nothing
+        // about the order, or says that the bank already has its content.
+        r.check_technical().and_then(|()| r.check_business()).map_err(|e| {
+            let unsettled = e.return_code().is_some_and(|c| {
+                c == ReturnCode::ORDERID_ALREADY_EXISTS || (unknown && !c.settles_an_order())
+            });
+            ctx(e.with_order_id(self.order_id.clone()), unsettled)
+        })?;
 
         if self.at_init {
             // SPR: processed during the initialisation; every upload answer names the order
@@ -218,9 +225,10 @@ impl Upload {
         let tx = self
             .transaction_id
             .ok_or_else(|| ctx(Error::untrusted(Verification::Missing("TransactionID")), unknown))?;
-        let body = Element::h005("body").child(
-            Element::h005("DataTransfer").child(message::text("OrderData", self.segments[n - 1].clone())),
-        );
+        // Moved, not copied: a segment is never sent twice.
+        let segment = std::mem::take(&mut self.segments[n - 1]);
+        let body = Element::h005("body")
+            .child(Element::h005("DataTransfer").child(message::text("OrderData", segment)));
         let request =
             message::transaction_request(session, tx, mutable("Transfer", Some((n, n == total))), body)
                 .map_err(|e| ctx(e, unknown))?;

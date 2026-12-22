@@ -9,7 +9,7 @@ just doctor   # what is missing on this machine
 just test     # every test, both examples
 just lint     # clippy and rustdoc, warnings as errors
 just fmt      # rustfmt
-just oracle   # C14N, X002, A006, E002 and the letter hash against xmllint and openssl
+just oracle   # C14N, X002, A006, E002, letter hash and ZIP against xmllint, xmlsec1, openssl, zip
 just fuzz 60  # every fuzz target for 60 s (nightly, cargo-fuzz)
 just ci       # everything CI gates on: fmt, lint, tests, MSRV 1.88, deny, one crypto stack
 ```

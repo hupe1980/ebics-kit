@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::{Ctx, exit, run};
+use ebics_kit::hac::Status;
 use ebics_kit::testbank::{self, Fault, TestBank};
 use ebics_kit::{Keyring, ReturnCode, Timestamp, Transport, btf};
 
@@ -348,7 +349,7 @@ fn hac_and_date_ranges() {
     op.onboard();
     std::fs::write(op.dir.join("in/pain.xml"), b"<Document/>").unwrap();
     assert_eq!(op.run(&["upload", "sct", &op.path("in/pain.xml")]).code, exit::OK);
-    let r = op.run(&["hac", "--dir", &op.path("in"), "--from", "2025-12-01", "--to", "2025-12-05", "--json"]);
+    let r = op.run(&["hac", "--dir", &op.path("in"), "--from", "2025-12-01", "--to", "9999-12-31", "--json"]);
     assert_eq!(r.code, exit::OK, "{}", r.err);
     let files = r.json()["files"].as_array().unwrap().clone();
     assert!(!files.is_empty());
@@ -358,6 +359,44 @@ fn hac_and_date_ranges() {
     assert_eq!(r.code, exit::USAGE, "{}", r.err);
     let r = op.run(&["hac", "--from", "2025-12-01"]);
     assert_eq!(r.code, exit::USAGE, "{}", r.err);
+}
+
+/// 004-settle-and-unpack/SR-008 and 004-settle-and-unpack/SR-010
+#[test]
+fn download_unpacks_a_container_and_keeps_what_it_cannot_read() {
+    let op = Op::new("unpack");
+    op.onboard();
+    let evil = "../../evil\u{1b}[2J.txt";
+    let zip = testbank::zip(&[("a.XML", b"<a/>"), ("dir/", b""), (evil, b"two")]);
+    op.bank.add_download(&btf::de::CAMT_053, zip.clone());
+    op.bank.add_download(&btf::de::CAMT_053, b"<bare/>".to_vec());
+    let r = op.run(&["download", "camt.053", "--unpack", "--dir", &op.path("in"), "--json"]);
+    assert_eq!(r.code, exit::OK, "{}", r.err);
+    let stem = "20251205T103505Z-camt.053";
+    assert_eq!(op.files("in"), [format!("{stem}-2.xml"), format!("{stem}.txt"), format!("{stem}.xml")]);
+    assert_eq!(std::fs::read(op.dir.join(format!("in/{stem}.txt"))).unwrap(), b"two");
+    assert_eq!(std::fs::read(op.dir.join(format!("in/{stem}-2.xml"))).unwrap(), b"<bare/>");
+    assert_eq!(r.json()["files"][1]["entry"], evil);
+    assert!(r.json()["files"][2]["entry"].is_null());
+    assert_eq!(op.bank.pending_downloads(), 0);
+
+    op.bank.add_download(&btf::de::CAMT_053, zip.clone());
+    let r = op.run(&["download", "camt.053", "--unpack", "--dir", &op.path("in")]);
+    assert!(r.out.contains("evil\\u{1b}[2J.txt") && !r.out.contains('\u{1b}'), "{}", r.out);
+
+    // One damaged entry: nothing is stored, nothing acknowledged, and the way out is named.
+    let before = op.files("in");
+    let mut broken = zip;
+    let at = broken.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+    broken[at + 16] ^= 1;
+    op.bank.add_download(&btf::de::CAMT_053, broken.clone());
+    let r = op.run(&["download", "camt.053", "--unpack", "--dir", &op.path("in"), "--json"]);
+    assert_eq!(r.code, exit::FAILURE);
+    assert_eq!(r.error_json()["error"]["kind"], "container");
+    assert!(r.error_json()["error"]["hint"].as_str().unwrap().contains("without --unpack"));
+    assert_eq!((op.files("in"), op.bank.pending_downloads()), (before, 1));
+    assert_eq!(op.run(&["download", "camt.053", "--dir", &op.path("in")]).code, exit::OK);
+    assert_eq!(std::fs::read(op.dir.join(format!("in/{stem}.zip"))).unwrap(), broken);
 }
 
 // --- US3: upload ----------------------------------------------------------------------
@@ -387,7 +426,7 @@ fn unknown_outcome_exits_3_and_never_resends() {
     assert_eq!(r.code, exit::OUTCOME_UNKNOWN, "{}", r.err);
     let e = r.error_json();
     assert_eq!(e["error"]["exit"], 3);
-    assert!(e["error"]["hint"].as_str().unwrap().contains("ebics hac"));
+    assert!(e["error"]["hint"].as_str().unwrap().contains("ebics orders"));
     assert_eq!(op.bank.uploads().len(), 1, "the bank holds exactly one order");
     assert_eq!(e["error"]["order_id"], op.bank.uploads()[0].order_id.as_str());
 
@@ -395,6 +434,51 @@ fn unknown_outcome_exits_3_and_never_resends() {
     let r = op.run(&["upload", "sct", &op.path("in/pain.xml")]);
     assert_eq!(r.code, exit::FAILURE, "nothing reached the bank: {}", r.err);
     assert_eq!(op.bank.uploads().len(), 1);
+}
+
+/// 004-settle-and-unpack/SR-004: the three answers a script needs, each with its own exit
+/// code.
+#[test]
+fn orders_settles_an_unknown_outcome() {
+    let op = Op::new("orders");
+    op.onboard();
+    let pain = op.path("in/pain.xml");
+    std::fs::write(&pain, b"<Document/>").unwrap();
+    let r = op.run(&["orders"]);
+    assert_eq!((r.code, r.out.starts_with("No orders from")), (exit::OK, true), "{}", r.out);
+    let r = op.run(&["orders", &pain]);
+    assert_eq!(r.code, exit::OUTCOME_UNKNOWN);
+    assert!(r.out.contains("does not list this file"), "{}", r.out);
+
+    op.bank.inject_after(1, Fault::AnswerLost);
+    assert_eq!(op.run(&["upload", "sct", &pain]).code, exit::OUTCOME_UNKNOWN);
+    let id = op.bank.uploads()[0].order_id.clone();
+    for (args, by) in [(vec!["orders", &pain], "content"), (vec!["orders", "--order", &id], "ID")] {
+        let r = op.run(&args);
+        assert_eq!(r.code, exit::OK, "by {by}: {}", r.err);
+        assert!(
+            r.out.starts_with(&id) && r.out.contains("accepted") && r.out.contains("do not send"),
+            "{}",
+            r.out
+        );
+    }
+    for status in [Status::Rejected, Status::Cancelled] {
+        op.bank.set_status(&id, status);
+        let r = op.run(&["orders", &pain, "--json"]);
+        assert_eq!(r.code, exit::REFUSED, "{}", r.err);
+        assert_eq!(r.json()["orders"][0]["status"], status.as_str());
+        assert_eq!(r.json()["orders"][0]["held"], false);
+    }
+    // A failure to ask is never mistaken for a refusal.
+    op.bank.inject(Fault::ConnectionLost);
+    assert_eq!(op.run(&["orders", &pain]).code, exit::FAILURE);
+
+    let r = op.run(&["orders", "--json"]);
+    assert_eq!((r.code, r.json()["orders"].as_array().unwrap().len()), (exit::OK, 1));
+    let r = op.run(&["orders", "--from", "2020-01-01", "--to", "2020-01-02", "--order", &id]);
+    assert_eq!(r.code, exit::OUTCOME_UNKNOWN);
+    assert_eq!(op.run(&["orders", &pain, "--order", &id]).code, exit::USAGE);
+    assert_eq!(op.run(&["orders", "--order", "not an id"]).code, exit::USAGE);
 }
 
 #[test]

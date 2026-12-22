@@ -70,6 +70,14 @@ pub enum ErrorKind {
     },
     /// Downloaded data failed an integrity check: zlib checksum, padding, segment order.
     Integrity(&'static str),
+    /// A ZIP container cannot be unpacked ([`unpack`](crate::unpack)). The download itself is
+    /// whole: keep it, then acknowledge or reject it.
+    Container {
+        /// The entry, counted from 1; `None` for the archive as a whole.
+        entry: Option<usize>,
+        /// What is wrong with it.
+        problem: &'static str,
+    },
     /// The bank does not offer this BTF to this subscriber (from HTD). Nothing was sent.
     NotOffered(Btf),
     /// The subscriber was suspended (SPR): its keys are dead. Start over with new keys
@@ -281,6 +289,12 @@ impl fmt::Display for ErrorKind {
             Self::Integrity(what) => {
                 write!(f, "downloaded data failed an integrity check: {what}; nothing was acknowledged, download again")
             }
+            Self::Container { entry, problem } => {
+                if let Some(n) = entry {
+                    write!(f, "entry {n} of ")?;
+                }
+                write!(f, "the ZIP container: {problem}; the download is still available as the bank sent it")
+            }
             Self::NotOffered(btf) => {
                 write!(f, "the bank does not offer {btf} to this subscriber (HTD); nothing was sent")
             }
@@ -385,9 +399,14 @@ impl Error {
 
     /// Whether the bank may hold the uploaded order although the upload failed.
     ///
-    /// True after the first transfer request of an upload went out and no verified answer
-    /// came back. Check the customer protocol ([`Client::hac`](crate::Client::hac)) before
-    /// sending the file again.
+    /// True once the last segment went out and no answer settled the order: the answer was
+    /// lost, was not verified, or spoke of the transaction instead of the order (`061099`,
+    /// `061101`, `091101`, `091102`). Also true if the bank refused the file because it
+    /// already has its content (`091115`). An upload that broke off earlier does not exist at
+    /// the bank.
+    ///
+    /// Look the order up with [`Client::hac`](crate::Client::hac) before sending the file
+    /// again. [`order_id`](Self::order_id) usually has its ID.
     #[must_use]
     pub fn outcome_unknown(&self) -> bool {
         self.inner.outcome_unknown
@@ -464,7 +483,7 @@ impl fmt::Display for Error {
                 Some(op) if op.starts_with("SPR") => {
                     ". The bank may have suspended the subscriber: sending SPR again is harmless"
                 }
-                _ => ". The bank may hold the order: check HAC before sending it again",
+                _ => ". The bank may hold the order: look it up in the customer protocol (`Client::hac`) before sending it again",
             })?;
         }
         Ok(())
